@@ -136,7 +136,8 @@ function createNetwork() {
   const text = (body) => new Response(body, { status: 200, headers: { 'content-type': 'application/vnd.apple.mpegurl' } });
   const net = {
     // (chaîne, type) -> false | 'midroll' | 'preroll'. Type « main » : le flux du lecteur ;
-    // « popout/web », « site/ios »… : les flux de secours demandés par Ronflux.
+    // « popout/web », « site/ios »… : les flux de secours demandés par Ronflux, suivis de
+    // « +session » quand le jeton a été demandé avec l'en-tête Authorization de l'utilisateur.
     adFor: () => false,
     // (chaîne, type) -> { media, live } : #EXT-X-MEDIA-SEQUENCE et #EXT-X-TWITCH-LIVE-SEQUENCE
     // (live null : pas de balise). Une session qui a reçu un pre-roll numérote à partir de 0.
@@ -148,8 +149,9 @@ function createNetwork() {
       const u = new URL(url);
       if (u.hostname === 'gql.twitch.tv') {
         const v = JSON.parse(init.body).variables;
-        const type = v.playerType + '/' + v.platform;
-        net.log.push({ kind: 'gql', channel: v.login, type });
+        const session = new Headers(init.headers).has('authorization');
+        const type = v.playerType + '/' + v.platform + (session ? '+session' : '');
+        net.log.push({ kind: 'gql', channel: v.login, type, session });
         const token = { value: JSON.stringify({ channel: v.login, type }), signature: 'sig-test', __typename: 'PlaybackAccessToken' };
         return new Response(JSON.stringify({ data: { streamPlaybackAccessToken: token } }), {
           status: 200, headers: { 'content-type': 'application/json' },
@@ -241,7 +243,7 @@ class FakeElement {
   }
 }
 
-function createDom() {
+function createDom(cookie) {
   const html = new FakeElement('html');
   const head = new FakeElement('head');
   const body = new FakeElement('body');
@@ -260,7 +262,7 @@ function createDom() {
   const playerState = { setSrc: (o) => reloads.push(o), setInitialPlaybackSettings() {} };
   root._reactRootContainer = { _internalRoot: { current: { stateNode: null, child: { stateNode: playerState } } } };
   const document = {
-    cookie: '',
+    cookie: cookie || '',
     documentElement: html,
     head,
     body,
@@ -272,11 +274,12 @@ function createDom() {
 }
 
 // --- Environnement complet : page + worker du lecteur -------------------------------------------
-function createEnv() {
+// cookie : document.cookie de la page (« auth-token=… » : utilisateur connecté).
+function createEnv({ cookie } = {}) {
   const clock = createClock();
   const net = createNetwork();
   const logs = [];
-  const dom = createDom();
+  const dom = createDom(cookie);
   const blobs = new Map(); // URL blob: -> code
   let blobId = 0;
 

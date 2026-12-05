@@ -81,6 +81,8 @@
     // toutes qualités ; embed → sans pub sur certaines chaînes, pre-roll sur d'autres ;
     // autoplay → pas de pub mais 360p max ; picture-by-picture et thunderdome → pre-roll servi
     // (gardés en dernier recours).
+    // Chaque type est d'abord demandé sans la session Twitch de l'utilisateur, puis avec (voir
+    // findBackup) : avec la session, presque tous reçoivent la pub (constaté 2026-12-05).
     backupPlayerTypes: [
       { playerType: 'popout', platform: 'web' },
       { playerType: 'frontpage', platform: 'web' },
@@ -121,7 +123,7 @@
       qualities: [],
       byUrl: new Map(),        // url de playlist média -> qualité
       ad: null,                // pub en cours
-      lastGoodType: new Map(), // chaîne -> dernier type de lecteur sans pub
+      lastGoodType: new Map(), // chaîne -> dernier candidat sans pub ({ type, session })
       warnedNoMaster: false,   // avertissement « pub sans playlist maîtresse » déjà émis
       servedBackup: false,     // le lecteur a reçu un flux de secours depuis la playlist maîtresse
     };
@@ -203,11 +205,17 @@
 
     // --- Flux de secours -------------------------------------------------------
 
-    async function getAccessToken(channel, type) {
+    function isAuthHeader(name) { return /^authorization$/i.test(name); }
+    function hasSession() { return Object.keys(state.headers).some((k) => isAuthHeader(k) && state.headers[k]); }
+
+    // withSession : avec l'en-tête Authorization de l'utilisateur connecté. Sans lui, la demande
+    // est celle d'un visiteur anonyme (mêmes Client-ID, Device-Id…).
+    async function getAccessToken(channel, type, withSession) {
       const headers = Object.assign(
         { 'Client-ID': cfg.clientId, 'Content-Type': 'text/plain;charset=UTF-8' },
         state.headers
       );
+      if (!withSession) for (const k of Object.keys(headers)) if (isAuthHeader(k)) delete headers[k];
       const body = JSON.stringify({
         operationName: 'PlaybackAccessToken_Template',
         query:
@@ -242,8 +250,9 @@
       return Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
     }
 
-    async function tryType(channel, type, want) {
-      const tok = await getAccessToken(channel, type);
+    async function tryType(channel, candidate, want) {
+      const type = candidate.type;
+      const tok = await getAccessToken(channel, type, candidate.session);
       const u = new URL(state.usherUrl);
       u.searchParams.set('sig', tok.signature);
       u.searchParams.set('token', tok.value);
@@ -261,24 +270,30 @@
       return { type, quality: q, text, hasAd: AD_RE.test(text) };
     }
 
-    function typeKey(t) { return t.playerType + '/' + t.platform; }
+    function candidateKey(c) { return c.type.playerType + '/' + c.type.platform + (c.session ? ' (session)' : ''); }
 
+    // Candidats : chaque type de lecteur sans la session de l'utilisateur, puis avec. Connecté,
+    // Twitch sert la pub sur presque tous les types (constaté 2026-12-05 : popout, frontpage,
+    // site/android, site/ios, embed…), alors qu'un visiteur anonyme les reçoit sans pub. La
+    // session reste en dernier recours (chaîne réservée aux abonnés, jeton anonyme refusé).
     async function findBackup(ad, want) {
-      const types = [];
+      const candidates = [];
+      const add = (c) => { if (!candidates.some((x) => candidateKey(x) === candidateKey(c))) candidates.push(c); };
       const last = state.lastGoodType.get(ad.channel);
-      if (last) types.push(last);
-      for (const t of cfg.backupPlayerTypes) if (!types.some((x) => typeKey(x) === typeKey(t))) types.push(t);
+      if (last) add(last);
+      for (const type of cfg.backupPlayerTypes) add({ type, session: false });
+      if (hasSession()) for (const type of cfg.backupPlayerTypes) add({ type, session: true });
 
-      for (const type of types) {
-        const key = typeKey(type);
+      for (const candidate of candidates) {
+        const key = candidateKey(candidate);
         if (ad.tried.has(key)) continue;
         ad.tried.add(key);
         try {
-          const res = await tryType(ad.channel, type, want);
+          const res = await tryType(ad.channel, candidate, want);
           if (res.hasAd) { log('flux', key, ': contient aussi une pub'); continue; }
           info('pub ' + (ad.isMidroll ? 'mid-roll' : 'pre-roll') + ' bloquée → flux de secours', key, '(' + res.quality.name + ')');
-          state.lastGoodType.set(ad.channel, type);
-          ad.backup = { type, quality: res.quality };
+          state.lastGoodType.set(ad.channel, candidate);
+          ad.backup = { type: res.type, quality: res.quality };
           return res.text;
         } catch (e) {
           log('flux', key, ': échec,', e && e.message);

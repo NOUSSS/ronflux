@@ -36,7 +36,9 @@ domaine classique. Le script agit donc au niveau du lecteur :
    Si une playlist média contient des marqueurs de pub
    (`#EXT-X-DATERANGE … CLASS="twitch-stitched-ad"`), le script demande un jeton d'accès pour un
    autre type de lecteur (`embed`, `popout`, `frontpage`…) qui ne reçoit pas de pub, récupère la
-   playlist correspondante à la même qualité et la renvoie au lecteur à la place.
+   playlist correspondante à la même qualité et la renvoie au lecteur à la place. Ce jeton est
+   demandé sans la session Twitch de l'utilisateur (en-tête `Authorization`) : connecté, presque
+   tous les types reçoivent la pub. La session ne sert qu'en dernier recours.
 3. À la fin de la pub, le flux d'origine reprend, renuméroté comme le flux de secours. Après un
    mid-roll, le lecteur est aussi rechargé pour se resynchroniser ; jamais après un pre-roll, car le
    rechargement en ferait servir un autre.
@@ -409,6 +411,11 @@ Mesures faites sur twitch.tv depuis la France, sans compte :
   arrivé que tous les types reçoivent la même pub pendant quelques dizaines de secondes
   (fréquence publicitaire par appareil) : d'où le masquage du lecteur en repli et les nouvelles
   tentatives périodiques.
+- 5 décembre 2026, avec un compte connecté : les jetons demandés avec la session de
+  l'utilisateur reçoivent la pub sur `popout`, `frontpage`, `site/android`, `site/ios`, `embed`,
+  `autoplay` et `thunderdome` ; les mêmes demandes sans l'en-tête `Authorization` (mêmes
+  Client-ID et Device-Id) donnent des flux sans pub. D'où la recherche de secours anonyme
+  d'abord.
 - Test de bout en bout : pub pre-roll détectée dans le worker du lecteur, playlist de secours
   sans pub (même qualité) renvoyée au lecteur à la place, notification affichée.
 - `usherV2` (`/api/v2/channel/hls/`) est un drapeau que Twitch active compte par compte (le

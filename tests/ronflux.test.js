@@ -49,6 +49,43 @@ test('pub bloquée : flux de secours pendant la pub, puis flux d’origine et re
   assert.deepEqual(env.warnings(), []);
 });
 
+test('utilisateur connecté : jeton de secours demandé sans sa session, avec en dernier recours', async () => {
+  // Avec l'en-tête Authorization de l'utilisateur, Twitch sert la pub sur presque tous les
+  // types de lecteur (constaté 2026-12-05) : le lecteur restait masqué pendant toute la pub.
+  const env = createEnv({ cookie: 'auth-token=jeton-test; unique_id=appareil-test' });
+  const player = env.startPlayer();
+  await player.loadChannel('chan1', { v2: true });
+
+  env.net.adFor = (channel, type) => (type === 'main' || type.endsWith('+session') ? 'midroll' : false);
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'popout/web'));
+  assert.deepEqual(env.net.log.filter((r) => r.kind === 'gql').map((r) => r.session), [false]);
+  env.clock.runFrames();
+  assert.equal(env.toast(), 'Pub bloquée');
+  assert.equal(env.overlay(), null);
+
+  // Nouvelle pub où aucun flux anonyme n'est propre : la session sert en dernier recours.
+  env.net.adFor = () => false;
+  await player.poll();
+  env.net.adFor = (channel, type) => (type === 'picture-by-picture/web+session' ? false : 'midroll');
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'picture-by-picture/web+session'));
+  assert.equal(env.overlay(), null);
+  assert.deepEqual(env.warnings(), []);
+});
+
+test('visiteur anonyme : pas de seconde série de jetons « avec session »', async () => {
+  const env = createEnv();
+  const player = env.startPlayer();
+  await player.loadChannel('chan1', { v2: true });
+  env.net.adFor = () => 'midroll';
+  assert.deepEqual(await player.poll(), AD);
+  await env.settle();
+  const gql = env.net.log.filter((r) => r.kind === 'gql');
+  assert.ok(gql.length > 0);
+  assert.ok(gql.every((r) => !r.session));
+  assert.equal(new Set(gql.map((r) => r.type)).size, gql.length, 'chaque type n’est demandé qu’une fois');
+  assert.match(env.overlay(), /Pub masquée/);
+});
+
 const mediaSequence = (text) => +text.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/)[1];
 
 test('pre-roll bloqué : retour au flux d’origine sans rechargement, dans la numérotation du secours', async () => {
