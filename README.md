@@ -362,7 +362,7 @@ Ouvrir la console (F12). Tous les messages sont préfixés `[Ronflux]` (page) ou
 [Ronflux] v1.0.2 chargé
 [Ronflux] worker Twitch enveloppé
 [Ronflux:worker] hook installé dans le worker du lecteur
-[Ronflux] flux principal demandé en « popout » au lieu de « site » (pas de pre-roll)
+[Ronflux] flux principal demandé en « highlighter » au lieu de « site » (pas de pre-roll)
 ```
 
 puis, lors d'une pub :

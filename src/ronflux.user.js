@@ -19,7 +19,7 @@
  * directement dans la playlist HLS du live. On ne peut donc pas les bloquer par domaine.
  *
  * Le lecteur Twitch tourne dans un Web Worker. Ce script :
- *   0. demande le flux principal avec le type de lecteur « popout » (pas de pre-roll) au lieu de
+ *   0. demande le flux principal avec le type de lecteur « highlighter » (pas de pre-roll) au lieu de
  *      « site », en réécrivant la requête GraphQL PlaybackAccessToken de la page ;
  *   1. remplace window.Worker pour envelopper le worker du lecteur et y injecter un hook sur fetch() ;
  *   2. dans le worker, lit chaque playlist .m3u8 ; si elle contient des marqueurs de pub
