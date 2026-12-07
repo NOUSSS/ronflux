@@ -21,7 +21,8 @@
 # cloudflare-write (jeton Cloudflare), chrome-web-store (compte de service Google). Ils ne sont
 # déchiffrés qu'au moment de s'en servir et passés à web-ext, wrangler ou
 # tools/chrome-web-store.mjs par l'environnement de ce seul processus, jamais en argument : ils
-# ne sont ni affichés, ni journalisés, ni écrits ailleurs.
+# ne sont ni affichés, ni journalisés, ni écrits ailleurs. Sans jeton Cloudflare rangé, wrangler
+# se sert de sa propre connexion au compte (wrangler login), s'il en a une.
 #
 #   powershell -ExecutionPolicy Bypass -File .\release.ps1 -DryRun       # montre tout, ne modifie rien
 #   powershell -ExecutionPolicy Bypass -File .\release.ps1               # 1.0.2 → 1.0.3
@@ -59,6 +60,21 @@ $PagesBranch = 'main'
 function Get-CloudflareSecretName {
   foreach ($name in $CloudflareSecretNames) { if (Test-Path -LiteralPath (Get-SecretPath $name)) { return $name } }
   $null
+}
+
+# Connexion de wrangler au compte Cloudflare (wrangler login), à défaut de jeton : le fichier de
+# configuration globale de wrangler, s'il porte une connexion OAuth. wrangler lit l'ancien
+# dossier ~/.wrangler s'il existe, sinon .wrangler dans le dossier de configuration XDG
+# (XDG_CONFIG_HOME, ou %APPDATA%\xdg.config sous Windows). Seule la présence des clés est lue,
+# jamais leur valeur. wrangler renouvelle lui-même la connexion par son refresh_token.
+function Test-WranglerLogin {
+  $legacy = Join-Path $HOME '.wrangler'
+  $dir = if (Test-Path -LiteralPath $legacy) { $legacy }
+    elseif ($env:XDG_CONFIG_HOME) { Join-Path $env:XDG_CONFIG_HOME '.wrangler' }
+    else { Join-Path $env:APPDATA 'xdg.config\.wrangler' }
+  $config = Join-Path $dir 'config\default.toml'
+  if (-not (Test-Path -LiteralPath $config)) { return $false }
+  [bool] (Select-String -LiteralPath $config -Pattern '^\s*refresh_token\s*=' -Quiet)
 }
 
 # Un JSON sous une forme comparable : mêmes valeurs, même ordre des clés, mêmes octets.
@@ -147,6 +163,7 @@ $deploy = -not $NoDeploy
 $siteMissing = -not (Test-Path (Join-Path $siteDir 'package.json'))
 if ($deploy -and $siteMissing) { Write-Warning 'site/ absent : déploiement sauté, dist/publication/ sera à déposer à la main.'; $deploy = $false }
 $cloudflareSecret = Get-CloudflareSecretName
+$wranglerLogin = (-not $cloudflareSecret) -and (Test-WranglerLogin)
 $cws = -not $NoChromeWebStore
 $cwsItem = if ($cws) { Get-ChromeWebStoreItem } else { $null }
 $cwsKey = Test-Path -LiteralPath (Get-SecretPath $ChromeWebStoreSecret)
@@ -194,7 +211,9 @@ if ($DryRun) {
     Write-Host '5. Commit  : sauté'
   }
   if ($deploy) {
-    $state = if ($cloudflareSecret) { "clé $cloudflareSecret présente" } else { "ABSENTE ($($CloudflareSecretNames -join ' ou ')) : voir README, Publication" }
+    $state = if ($cloudflareSecret) { "clé $cloudflareSecret présente" }
+      elseif ($wranglerLogin) { 'connexion wrangler login, pas de jeton rangé' }
+      else { "ABSENTE ($($CloudflareSecretNames -join ' ou '), ni wrangler login) : voir README, Publication" }
     Write-Host "6. Site    : npm run build dans site/, dist/publication/ ajouté à site/dist/,"
     Write-Host "             wrangler pages deploy site/dist --project-name $pagesProject --branch $PagesBranch ($state)"
   } else {
@@ -214,8 +233,8 @@ if (-not $SignedXpi) {
     if (-not (Test-Path -LiteralPath (Get-SecretPath $name))) { throw "Clé « $name » absente ($(Get-SecretPath $name)) : voir README, section Publication. Rien n'a été modifié." }
   }
 }
-if ($deploy -and -not $cloudflareSecret) {
-  throw "Jeton Cloudflare absent ($($CloudflareSecretNames -join ' ou ')) : voir README, section Publication, ou relancer avec -NoDeploy. Rien n'a été modifié."
+if ($deploy -and -not $cloudflareSecret -and -not $wranglerLogin) {
+  throw "Ni jeton Cloudflare ($($CloudflareSecretNames -join ' ou ')) ni connexion wrangler login : voir README, section Publication, ou relancer avec -NoDeploy. Rien n'a été modifié."
 }
 if ($cws -and -not $cwsKey) {
   throw "Clé « $ChromeWebStoreSecret » absente ($(Get-SecretPath $ChromeWebStoreSecret)) : voir README, section Publication, ou relancer avec -NoChromeWebStore. Rien n'a été modifié."
@@ -341,10 +360,10 @@ try {
     $deployArgs += "--commit-dirty=$(if ($commit) { 'false' } else { 'true' })"
     Write-Host "   déploiement sur Cloudflare Pages ($pagesProject, branche $PagesBranch)…"
     # Lancé depuis tools/deploy : ses caches restent dans tools/deploy/node_modules.
-    $toolEnv = Enter-ToolEnv @('CLOUDFLARE_', 'CF_', 'WRANGLER_') @{
-      CLOUDFLARE_API_TOKEN  = (Read-DpapiSecret $cloudflareSecret)
-      WRANGLER_SEND_METRICS = 'false'
-    }
+    # Sans jeton rangé, aucune variable CLOUDFLARE_* n'est posée : wrangler prend sa connexion.
+    $wranglerEnv = @{ WRANGLER_SEND_METRICS = 'false' }
+    if ($cloudflareSecret) { $wranglerEnv.CLOUDFLARE_API_TOKEN = Read-DpapiSecret $cloudflareSecret }
+    $toolEnv = Enter-ToolEnv @('CLOUDFLARE_', 'CF_', 'WRANGLER_') $wranglerEnv
     Push-Location $deployDir
     try {
       $code = Invoke-NativeCode 'node' (@($wrangler) + $deployArgs)

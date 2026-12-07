@@ -219,15 +219,19 @@ changer : elles ne recevraient plus les mises à jour.
 
    `wrangler login` ouvre le navigateur pour autoriser wrangler sur le compte Cloudflare.
    wrangler est installé à part, dans `tools/deploy`, pour que `npm ci` à la racine reste léger.
-2. Créer un jeton d'API Cloudflare avec les autorisations `Cloudflare Pages : Edit` et
-   `Account Settings : Read` (wrangler s'en sert pour trouver le compte), puis le ranger :
+2. Rien de plus si `wrangler login` a été fait sur ce PC : sans jeton rangé, `release.ps1`
+   déploie avec cette connexion, que wrangler renouvelle lui-même.
+
+   Facultatif, pour un accès limité au site : un jeton d'API Cloudflare avec les autorisations
+   `Cloudflare Pages : Edit` et `Account Settings : Read` (wrangler s'en sert pour trouver le
+   compte), rangé ainsi :
 
    ```powershell
    powershell -ExecutionPolicy Bypass -File $HOME\.claude\scripts\secret.ps1 set cloudflare-pages
    ```
 
-   Sans `cloudflare-pages`, `release.ps1` prend `cloudflare-write`, le jeton général du compte,
-   s'il est rangé.
+   Ordre suivi par `release.ps1` : `cloudflare-pages`, puis `cloudflare-write` (jeton général du
+   compte), puis la connexion `wrangler login`.
 
 **Chrome Web Store**
 
