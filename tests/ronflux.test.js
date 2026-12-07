@@ -25,7 +25,7 @@ test('pub bloquée : flux de secours pendant la pub, puis flux d’origine et re
   await player.loadChannel('chan1', { v2: true });
 
   env.net.adFor = (channel, type) => (type === 'main' ? 'midroll' : false);
-  assert.deepEqual(await player.poll(), LIVE('chan1', 'popout/web'));
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'highlighter/web'));
   env.clock.runFrames();
   assert.equal(env.toast(), 'Pub bloquée');
   assertUiText(env.toast());
@@ -35,7 +35,7 @@ test('pub bloquée : flux de secours pendant la pub, puis flux d’origine et re
   // Suite de la pub : même flux de secours, sans nouvelle demande de jeton ni second message.
   const tokens = env.net.count('gql');
   env.clock.advance(2000);
-  assert.deepEqual(await player.poll(), LIVE('chan1', 'popout/web'));
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'highlighter/web'));
   assert.equal(env.net.count('gql'), tokens);
   assert.equal(env.toastCount(), 1);
 
@@ -57,7 +57,7 @@ test('utilisateur connecté : jeton de secours demandé sans sa session, avec en
   await player.loadChannel('chan1', { v2: true });
 
   env.net.adFor = (channel, type) => (type === 'main' || type.endsWith('+session') ? 'midroll' : false);
-  assert.deepEqual(await player.poll(), LIVE('chan1', 'popout/web'));
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'highlighter/web'));
   assert.deepEqual(env.net.log.filter((r) => r.kind === 'gql').map((r) => r.session), [false]);
   env.clock.runFrames();
   assert.equal(env.toast(), 'Pub bloquée');
@@ -98,7 +98,7 @@ test('pre-roll bloqué : retour au flux d’origine sans rechargement, dans la n
   await player.loadChannel('chan1');
   env.net.adFor = (channel, type) => (type === 'main' ? 'preroll' : false);
   env.net.sequenceFor = (channel, type) => (type === 'main' ? { media: 0, live: 4601 } : { media: 4587, live: 4587 });
-  assert.deepEqual(await player.poll(), LIVE('chan1', 'popout/web'));
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'highlighter/web'));
   assert.equal(mediaSequence(player.lastText), 4587);
 
   env.clock.advance(60000);
@@ -124,7 +124,7 @@ test('flux d’origine jamais remplacé : numérotation laissée telle quelle', 
 
   // Nouvelle playlist maîtresse (lecteur rechargé) : le lecteur repart de la numérotation reçue.
   env.net.adFor = (channel, type) => (type === 'main' ? 'preroll' : false);
-  assert.deepEqual(await player.poll(), LIVE('chan1', 'popout/web'));
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'highlighter/web'));
   await player.loadChannel('chan1');
   env.net.adFor = () => false;
   assert.deepEqual(await player.poll(), LIVE('chan1', 'main'));
@@ -137,7 +137,7 @@ test('pre-roll servi après un rechargement : plus de rechargement après les mi
   await player.loadChannel('chan1');
   const roll = async (kind) => {
     env.net.adFor = (channel, type) => (type === 'main' ? kind : false);
-    assert.deepEqual(await player.poll(), LIVE('chan1', 'popout/web'));
+    assert.deepEqual(await player.poll(), LIVE('chan1', 'highlighter/web'));
     env.clock.advance(5000);
     env.net.adFor = () => false;
     assert.deepEqual(await player.poll(), LIVE('chan1', 'main'));
@@ -158,7 +158,7 @@ test('mid-roll sans pre-roll après le rechargement : le lecteur est rechargé �
   await player.loadChannel('chan1');
   for (let i = 1; i <= 2; i++) {
     env.net.adFor = (channel, type) => (type === 'main' ? 'midroll' : false);
-    assert.deepEqual(await player.poll(), LIVE('chan1', 'popout/web'));
+    assert.deepEqual(await player.poll(), LIVE('chan1', 'highlighter/web'));
     env.clock.advance(60000);
     env.net.adFor = () => false;
     assert.deepEqual(await player.poll(), LIVE('chan1', 'main'));
@@ -173,7 +173,7 @@ test('bug 1 : le message « Pub bloquée » disparaît même si requestAnimation
   const player = env.startPlayer();
   await player.loadChannel('chan1');
   env.net.adFor = (channel, type) => (type === 'main' ? 'midroll' : false);
-  assert.deepEqual(await player.poll(), LIVE('chan1', 'popout/web'));
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'highlighter/web'));
 
   env.clock.advance(5000);
   // Retour sur l'onglet : les images en attente sont dessinées.
@@ -236,7 +236,7 @@ test('changement de chaîne pendant une pub bloquée : pas de rechargement du le
   const player = env.startPlayer();
   await player.loadChannel('chan1');
   env.net.adFor = (channel, type) => (channel === 'chan1' && type === 'main' ? 'midroll' : false);
-  assert.deepEqual(await player.poll(), LIVE('chan1', 'popout/web'));
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'highlighter/web'));
 
   await player.loadChannel('chan2');
   assert.deepEqual(await player.poll(), LIVE('chan2', 'main'));
@@ -262,11 +262,11 @@ test('le secours prend la pub à son tour : passage au type suivant, sans second
   await player.loadChannel('chan1');
   const withAd = new Set(['main']);
   env.net.adFor = (channel, type) => (withAd.has(type) ? 'midroll' : false);
-  assert.deepEqual(await player.poll(), LIVE('chan1', 'popout/web'));
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'highlighter/web'));
 
-  withAd.add('popout/web');
+  withAd.add('highlighter/web');
   env.clock.advance(2000);
-  assert.deepEqual(await player.poll(), LIVE('chan1', 'frontpage/web'));
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'popout/web'));
   assert.equal(env.toastCount(), 1);
   assert.equal(env.overlay(), null);
 });

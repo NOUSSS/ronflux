@@ -22,9 +22,9 @@ Twitch ne charge pas ses pubs vidéo depuis un domaine publicitaire : elles sont
 domaine classique. Le script agit donc au niveau du lecteur :
 
 0. La page demande un jeton d'accès GraphQL (`PlaybackAccessToken`) avec le type de lecteur
-   `site`. Le script réécrit cette requête pour demander le type `popout`, auquel Twitch ne sert
-   pas de pre-roll (constaté le 3 octobre 2026) : la plupart des pubs disparaissent avant même
-   d'avoir à changer de flux. Option `forceMainPlayerType`.
+   `site`. Le script réécrit cette requête pour demander le type `highlighter`, auquel Twitch ne
+   sert pas de pre-roll (constaté le 7 décembre 2026 ; c'était `popout` jusque-là) : la plupart
+   des pubs disparaissent avant même d'avoir à changer de flux. Option `forceMainPlayerType`.
 1. Le lecteur Twitch (Amazon IVS Player SDK depuis 2026) tourne dans un Web Worker créé une seule
    fois au démarrage de la page. Le script remplace `window.Worker` pour envelopper ce worker et y
    installer un hook sur `fetch()`. Il doit donc s'exécuter avant tout script Twitch
@@ -340,7 +340,7 @@ Tout se règle dans l'objet `CONFIG` en tête de `src/ronflux.user.js` :
 | `minReloadIntervalMs` | `45000` | Délai minimal entre deux rechargements automatiques |
 | `retryIntervalMs` | `10000` | Délai avant de rechercher à nouveau un flux de secours après un échec |
 | `backupPlayerTypes` | liste | Types de lecteur essayés dans l'ordre pour obtenir un flux sans pub |
-| `forceMainPlayerType` | `'popout'` | Type de lecteur demandé pour le flux principal à la place de `site` (pas de pre-roll) ; `null` pour désactiver |
+| `forceMainPlayerType` | `'highlighter'` | Type de lecteur demandé pour le flux principal à la place de `site` (pas de pre-roll) ; `null` pour désactiver |
 
 Twitch change régulièrement quels types de lecteur reçoivent des pubs. Si les pubs reviennent,
 c'est en général `backupPlayerTypes` qu'il faut réordonner ou compléter : la console indique
@@ -416,6 +416,15 @@ Mesures faites sur twitch.tv depuis la France, sans compte :
   `autoplay` et `thunderdome` ; les mêmes demandes sans l'en-tête `Authorization` (mêmes
   Client-ID et Device-Id) donnent des flux sans pub. D'où la recherche de secours anonyme
   d'abord.
+- 7 décembre 2026, sans compte, appareil neuf à chaque demande : sur les chaînes qui servent un
+  pre-roll, `popout`, `frontpage`, `site/android`, `site/ios`, `embed`, `autoplay`,
+  `picture-by-picture` et `thunderdome` le reçoivent tous (pre-roll de 12,7 s sur `popout`) :
+  aucun secours n'était trouvé et le lecteur restait masqué. `highlighter` est sans pub sur
+  toutes les plateformes (web, android, ios, mobile_web, tvapps), avec toutes les qualités
+  (1080p60 à 160p) et sur chacune de ses playlists média ; `autoplay` et `picture-by-picture`
+  hors web restent sans pub mais n'ont que deux qualités basses. D'où `highlighter` en premier
+  secours et pour le flux principal. Une session de secours qui a eu son pre-roll passe au
+  direct ensuite, mais ses segments de pub restent en tête de playlist.
 - Test de bout en bout : pub pre-roll détectée dans le worker du lecteur, playlist de secours
   sans pub (même qualité) renvoyée au lecteur à la place, notification affichée.
 - `usherV2` (`/api/v2/channel/hls/`) est un drapeau que Twitch active compte par compte (le

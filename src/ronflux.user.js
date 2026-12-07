@@ -69,10 +69,11 @@
     clientId: 'kimne78kx3ncx6brgo4mv6wki5h1ko',
 
     // Type de lecteur demandé pour le flux PRINCIPAL à la place de « site » (jeton d'accès du
-    // lecteur de la page de chaîne). Twitch ne sert pas de pre-roll au type « popout » (constaté
-    // 2026-10-03), ce qui évite la plupart des pubs sans même avoir à basculer de flux ; les
-    // mid-rolls restent traités par le flux de secours. null pour désactiver.
-    forceMainPlayerType: 'popout',
+    // lecteur de la page de chaîne). Twitch ne sert pas de pre-roll au type « highlighter »
+    // (constaté 2026-12-07 ; « popout », utilisé jusque-là, en reçoit un depuis), ce qui évite la
+    // plupart des pubs sans même avoir à basculer de flux ; les mid-rolls restent traités par le
+    // flux de secours. null pour désactiver.
+    forceMainPlayerType: 'highlighter',
 
     // Types de lecteur essayés, dans l'ordre, pour obtenir un flux sans pub.
     // Twitch change régulièrement lesquels reçoivent des pubs : réordonner / compléter si besoin.
@@ -81,9 +82,13 @@
     // toutes qualités ; embed → sans pub sur certaines chaînes, pre-roll sur d'autres ;
     // autoplay → pas de pub mais 360p max ; picture-by-picture et thunderdome → pre-roll servi
     // (gardés en dernier recours).
+    // État constaté le 2026-12-07, sans session : sur les chaînes qui servent un pre-roll, tous
+    // ces types le reçoivent, sauf « highlighter » (toutes qualités, toutes plateformes) ;
+    // « autoplay » et « picture-by-picture » hors web restent sans pub mais en basse qualité.
     // Chaque type est d'abord demandé sans la session Twitch de l'utilisateur, puis avec (voir
     // findBackup) : avec la session, presque tous reçoivent la pub (constaté 2026-12-05).
     backupPlayerTypes: [
+      { playerType: 'highlighter', platform: 'web' },
       { playerType: 'popout', platform: 'web' },
       { playerType: 'frontpage', platform: 'web' },
       { playerType: 'site', platform: 'android' },
