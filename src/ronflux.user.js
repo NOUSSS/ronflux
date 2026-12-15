@@ -459,6 +459,9 @@
       if (!mResp.ok) throw new Error('usher rediffusion HTTP ' + mResp.status);
       const q = pickQuality(parseMaster(await mResp.text()), want);
       if (!q) throw new Error('aucune qualité dans la rediffusion');
+      // Numérotée à la suite de ce que le lecteur a déjà reçu, même quand elle est reprise après
+      // un autre secours ou un masque pendant la même pub.
+      ad.vodOffset = null;
       const res = await vodText(ad, q.url);
       return { type: candidate.type, quality: q, text: res.text, hasAd: res.hasAd };
     }
@@ -508,7 +511,7 @@
             log('flux', key, ': contient aussi une pub');
             if (!candidate.proxy && !candidate.vod && !candidate.session && ++twitchAds === LOCK_AFTER && !ad.lockNoted) {
               ad.lockNoted = true;
-              info('pub imposée sur', ad.channel, 'à cette adresse IP : types de lecteur suivants ignorés');
+              info('pub dans toutes les sessions de', ad.channel, ': types de lecteur suivants ignorés');
             }
             continue;
           }

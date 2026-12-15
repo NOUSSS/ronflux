@@ -102,14 +102,14 @@ test('pub sur tous les types de lecteur : proxy en dernier recours, sans rien qu
   assert.equal(env.toast(), 'Pub bloquée');
   assert.equal(env.overlay(), null);
 
-  // Deux types anonymes avec la pub : la chaîne est verrouillée pour cette IP, aucun autre
+  // Deux types anonymes avec la pub : la chaîne est tenue pour verrouillée, aucun autre
   // jeton (ni anonyme ni avec la session, qui part de la même IP) avant le proxy.
   const kinds = env.net.log.map((r) => r.kind);
   const proxyAt = kinds.indexOf('proxy');
   assert.ok(proxyAt > kinds.lastIndexOf('gql'));
   assert.deepEqual(env.net.log.filter((r) => r.kind === 'gql').map((r) => r.type), ['highlighter/web', 'popout/web']);
   assert.equal(env.net.count('proxy'), 1);
-  assert.equal(env.logs.filter((l) => l.text.includes('pub imposée')).length, 1);
+  assert.equal(env.logs.filter((l) => l.text.includes('pub dans toutes les sessions')).length, 1);
 
   // Il ne reçoit que la chaîne et des paramètres de format : ni jeton, ni session de lecture,
   // ni identifiant d'appareil, ni cookie, ni référent, ni en-tête.
@@ -265,6 +265,32 @@ test('pre-roll au lancement, toutes les sessions avec pub : rediffusion dès la 
   env.clock.advance(2000);
   assert.deepEqual(await player.poll(), LIVE('chan1', 'main'));
   assert.equal(mediaSeq(player.lastText), 8);
+});
+
+test('rediffusion perdue puis reprise pendant la même pub : numéros nouveaux et discontinuité', async () => {
+  const env = createEnv();
+  const player = env.startPlayer();
+  await player.loadChannel('chan1');
+  await player.poll();
+  let vod = { id: '9', length: 40 };
+  env.net.vodFor = () => vod;
+  env.net.adFor = ADS_EVERYWHERE;
+  for (const host of ['eu.luminous.dev', 'eu2.luminous.dev', 'lb-as.cdn-perfprod.com']) env.net.proxies[host] = () => ({ status: 503 });
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'vod'));
+
+  // Une lecture de la rediffusion échoue : masque, segments de pub pendant 10 s.
+  vod = null;
+  let served = 0;
+  for (let i = 0; i < 5; i++) {
+    env.clock.advance(2000);
+    assert.deepEqual(await player.poll(), AD);
+    served = Math.max(served, mediaSeq(player.lastText) + segmentCount(player.lastText) - 1);
+  }
+  vod = { id: '9', length: 41 };
+  env.clock.advance(2000);
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'vod'));
+  assert.ok(mediaSeq(player.lastText) > served, 'numéros déjà reçus par le lecteur');
+  assert.match(player.lastText, /#EXT-X-DISCONTINUITY\n#EXTINF/);
 });
 
 test('sans rediffusion : proxys, puis masque', async () => {
