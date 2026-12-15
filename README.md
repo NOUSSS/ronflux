@@ -46,7 +46,10 @@ domaine classique. Le script agit donc au niveau du lecteur :
    spectateur d'une chaîne, toutes les sessions de la chaîne ont la pub, quels que soient le
    type de lecteur et l'adresse IP. Dès que deux types anonymes ont la pub, le script cesse d'en
    essayer d'autres et passe à la rediffusion que Twitch enregistre pendant le live
-   (`vodFallback`) : elle n'a pas de pub et n'a que quelques secondes de retard. Ses trois
+   (`vodFallback`) : elle n'a pas de pub et n'a que quelques secondes de retard. Pendant un
+   mid-roll, elle passe avant les types de lecteur, et ses qualités sont préparées dès le
+   chargement de la chaîne : le lecteur n'a que deux secondes d'avance et se figeait le temps
+   de la chercher. Ses trois
    derniers segments (10 s chacun) sont servis au lecteur comme la suite du live, avec une
    discontinuité à chaque changement de source. Sans rediffusion en cours (chaîne qui ne les
    garde pas, ou réservée aux abonnés), le script demande la playlist maîtresse à des proxys

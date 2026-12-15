@@ -295,6 +295,38 @@ test('rediffusion perdue puis reprise pendant la même pub : numéros nouveaux e
   assert.match(player.lastText, /#EXT-X-DISCONTINUITY\n#EXTINF/);
 });
 
+test('mid-roll après 25 min de live : rediffusion rafraîchie hors pub, aucune recherche au début de la pub', async () => {
+  const env = createEnv();
+  const vod = { id: '42', length: 10 };
+  env.net.vodFor = () => vod;
+  const player = env.startPlayer();
+  await player.loadChannel('chan1');
+  for (let i = 0; i < 25; i++) {
+    env.clock.advance(60000);
+    vod.length++;
+    assert.deepEqual(await player.poll(), LIVE('chan1', 'main'));
+  }
+  assert.ok(env.net.count('vodmaster') >= 2, 'liste rafraîchie pendant le live');
+  env.net.adFor = ADS_EVERYWHERE;
+  const before = env.net.log.length;
+  env.clock.advance(2000);
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'vod'));
+  assert.deepEqual(env.net.log.slice(before).map((r) => r.kind), ['media', 'vodmedia']);
+});
+
+test('recherche de la rediffusion en échec au chargement : réessayée dès la pub', async () => {
+  const env = createEnv();
+  let fail = true;
+  env.net.vodFor = () => { if (fail) throw new Error('réseau'); return { id: '7', length: 10 }; };
+  for (const host of ['eu.luminous.dev', 'eu2.luminous.dev', 'lb-as.cdn-perfprod.com']) env.net.proxies[host] = () => ({ status: 503 });
+  const player = env.startPlayer();
+  await player.loadChannel('chan1');
+  fail = false;
+  env.clock.advance(30000);
+  env.net.adFor = ADS_EVERYWHERE;
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'vod'));
+});
+
 test('pre-roll : les types de lecteur avant la rediffusion', async () => {
   const env = createEnv();
   env.net.vodFor = () => ({ id: '5', length: 10 });
