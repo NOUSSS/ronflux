@@ -147,7 +147,7 @@
       byUrl: new Map(),        // url de playlist média -> qualité
       ad: null,                // pub en cours
       lastGoodType: new Map(), // chaîne -> dernier candidat sans pub ({ type, session })
-      vodCache: new Map(),     // chaîne -> { at, none, promise } (voir vodQualities)
+      vodCache: new Map(),     // chaîne -> { at, qualities, none, pending } (voir refreshVod)
       warnedNoMaster: false,   // avertissement « pub sans playlist maîtresse » déjà émis
       servedBackup: false,     // le lecteur a reçu un flux de secours depuis la playlist maîtresse
       lastSeq: -1,             // numéro du dernier segment donné au lecteur
@@ -496,6 +496,7 @@
       }, (e) => {
         log('rediffusion : échec,', e && e.message);
         entry.at = Date.now();
+        entry.none = false; // inconnu : réessayé à la prochaine recherche de secours
         entry.pending = null;
         return entry.qualities;
       });

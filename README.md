@@ -364,7 +364,8 @@ Tout se règle dans l'objet `CONFIG` en tête de `src/ronflux.user.js` :
 
 Twitch change régulièrement quels types de lecteur reçoivent des pubs. Si les pubs reviennent,
 c'est en général `backupPlayerTypes` qu'il faut réordonner ou compléter : la console indique
-quel type a fonctionné, et le dernier type qui a marché sur une chaîne est réessayé en premier.
+quel type a fonctionné, et le dernier type qui a marché sur une chaîne est réessayé en premier
+(pendant un mid-roll, la rediffusion passe avant tous les types).
 
 Après modification du userscript, lancer `build.ps1` pour regénérer les paquets de `dist/`
 (voir Construction) :

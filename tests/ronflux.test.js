@@ -327,6 +327,22 @@ test('recherche de la rediffusion en échec au chargement : réessayée dès la 
   assert.deepEqual(await player.poll(), LIVE('chan1', 'vod'));
 });
 
+test('« pas de rediffusion » puis échec réseau : réessayée dès la pub', async () => {
+  const env = createEnv();
+  let mode = 'none';
+  env.net.vodFor = () => { if (mode === 'error') throw new Error('réseau'); return mode === 'none' ? null : { id: '8', length: 10 }; };
+  for (const host of ['eu.luminous.dev', 'eu2.luminous.dev', 'lb-as.cdn-perfprod.com']) env.net.proxies[host] = () => ({ status: 503 });
+  const player = env.startPlayer();
+  await player.loadChannel('chan1');
+  mode = 'error';
+  env.clock.advance(3 * 60000 + 1000);
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'main'));
+  mode = 'ok';
+  env.clock.advance(30000);
+  env.net.adFor = ADS_EVERYWHERE;
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'vod'));
+});
+
 test('pre-roll : les types de lecteur avant la rediffusion', async () => {
   const env = createEnv();
   env.net.vodFor = () => ({ id: '5', length: 10 });
