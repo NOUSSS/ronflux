@@ -225,7 +225,8 @@ test('mid-roll : rediffusion en cours d’enregistrement préparée au chargemen
 
   // Les derniers segments, en adresses absolues, numérotés après ceux que le lecteur a lus.
   const first = player.lastText;
-  assert.equal(segmentCount(first), 3);
+  // Lecteur déjà lancé : le segment le plus récent seulement, pour rester près du bout.
+  assert.equal(segmentCount(first), 1);
   assert.match(first, /^https:\/\/vod\.cloudfront\.test\/chan1_1234\/1080p60\/49\.ts$/m);
   assert.equal(mediaSeq(first), lastLive + 1);
   // Horodatages différents du live : discontinuité avant le premier segment de la rediffusion.
@@ -238,12 +239,12 @@ test('mid-roll : rediffusion en cours d’enregistrement préparée au chargemen
   env.clock.advance(2000);
   assert.deepEqual(await player.poll(), LIVE('chan1', 'vod'));
   assert.equal(mediaSeq(player.lastText), mediaSeq(first));
-  assert.equal(segmentCount(player.lastText), 4);
+  assert.equal(segmentCount(player.lastText), 2);
   assert.match(player.lastText, /#EXT-X-DISCONTINUITY\n#EXTINF/);
   assert.match(player.lastText, /\/50\.ts$/m);
   assert.equal(env.net.count('vodlookup'), lookups);
   // Au-delà de six segments, elle glisse.
-  vod.length = 54;
+  vod.length = 56;
   env.clock.advance(2000);
   assert.deepEqual(await player.poll(), LIVE('chan1', 'vod'));
   assert.equal(mediaSeq(player.lastText), mediaSeq(first) + 1);
@@ -315,7 +316,7 @@ test('mid-roll : le second lecteur (picture-by-picture) ne touche ni à la numé
   env.net.adFor = () => false;
   env.clock.advance(2000);
   assert.deepEqual(await player.poll(), LIVE('chan1', 'main'));
-  assert.equal(mediaSeq(player.lastText), first + 3);
+  assert.equal(mediaSeq(player.lastText), first + 1);
   await env.settle();
   assert.equal(env.dom.reloads.length, 1);
 });

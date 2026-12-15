@@ -424,7 +424,7 @@
     // par périodes, depuis le PC, un VPS, Cloudflare et les proxys). La rediffusion, elle, n'a pas
     // de pub : le lecteur reçoit ses derniers segments comme s'ils étaient le live.
 
-    const VOD_WINDOW = 3; // segments de rediffusion (10 s chacun) donnés au lecteur
+    const VOD_WINDOW = 3; // segments de rediffusion (10 s chacun) donnés à un lecteur qui démarre
     const VOD_KEEP = 6;   // au plus, tant que le premier donné pendant cette pub y reste
 
     async function recordingVodId(channel) {
@@ -444,10 +444,11 @@
       return node && node.status === 'RECORDING' && /^\d+$/.test(String(node.id)) ? String(node.id) : null;
     }
 
-    // Playlist média de la rediffusion réécrite en live : ses VOD_WINDOW derniers segments (voir
-    // VOD_KEEP), en adresses absolues, numérotés à la suite de ce que le lecteur a déjà reçu (un
-    // numéro plus petit serait pris pour un segment déjà lu). Après la pub, le flux d'origine repart avec les
-    // numéros du live (toLiveSequence), plus grands : le lecteur avance sans rien relire.
+    // Playlist média de la rediffusion réécrite en live : ses derniers segments (voir VOD_WINDOW
+    // et VOD_KEEP), en adresses absolues, numérotés à la suite de ce que le lecteur a déjà reçu
+    // (un numéro plus petit serait pris pour un segment déjà lu). Après la pub, le flux d'origine
+    // repart avec les numéros du live (toLiveSequence), plus grands : le lecteur avance sans rien
+    // relire.
     async function vodText(ad, url) {
       const resp = await realFetch(url);
       if (!resp.ok) throw new Error('rediffusion HTTP ' + resp.status);
@@ -480,14 +481,21 @@
       if (!segs.length) throw new Error('rediffusion vide');
       const lastIndex = segs[segs.length - 1].index;
       if (ad.vodOffset == null) {
-        ad.vodFirst = segs[Math.max(0, segs.length - VOD_WINDOW)].index;
+        // Lecteur déjà lancé (mid-roll) : il lit la suite sans sauter, donc depuis le premier
+        // segment donné. Commencer au plus récent le garde à moins de dix secondes du bout de
+        // la rediffusion ; avec les trois derniers, il finissait la pub une quarantaine de
+        // secondes en retard, et les premiers segments du live, qui portent la discontinuité,
+        // sortaient de la playlist avant qu'il les atteigne : image figée après la pub
+        // (constaté 2026-12-15).
+        const first = ad.stream.lastSeq >= 0 ? 1 : VOD_WINDOW;
+        ad.vodFirst = segs[Math.max(0, segs.length - first)].index;
         ad.vodOffset = ad.stream.lastSeq + 1 - ad.vodFirst;
       }
       // Le premier segment donné reste dans la fenêtre (jusqu'à VOD_KEEP segments) : il porte le
       // #EXT-X-DISCONTINUITY. Sorti trop tôt (la rediffusion avance d'un segment juste après le
       // passage), le lecteur ne voyait plus la balise, ne recalait pas l'horloge et restait figé
       // jusqu'à la fin de la pub (constaté 2026-12-15).
-      const from = Math.max(Math.min(ad.vodFirst, lastIndex - VOD_WINDOW + 1), lastIndex - VOD_KEEP + 1);
+      const from = Math.max(ad.vodFirst, lastIndex - VOD_KEEP + 1);
       const tail = segs.filter((x) => x.index >= from);
       const target = Math.ceil(Math.max.apply(null, tail.map((x) => x.dur)));
       const out = ['#EXTM3U', '#EXT-X-VERSION:' + (map ? 6 : 3), '#EXT-X-TARGETDURATION:' + target,
