@@ -1,0 +1,11 @@
+# Relais de Ronflux (voir worker.js). Déploiement, depuis ce dossier, par la connexion wrangler
+# du compte (wrangler login) :
+#   node ../tools/deploy/node_modules/wrangler/bin/wrangler.js deploy
+name = "ronflux-relais"
+main = "worker.js"
+compatibility_date = "2026-10-01"
+workers_dev = false
+routes = [{ pattern = "ronflux-relais.feitanx.com", custom_domain = true }]
+
+[observability]
+enabled = false

@@ -98,6 +98,19 @@
       { playerType: 'picture-by-picture', platform: 'web' },
       { playerType: 'thunderdome', platform: 'web' },
     ],
+
+    // Dernier recours, quand Twitch impose la pub à l'adresse IP de l'utilisateur sur la chaîne
+    // (voir LOCK_AFTER) : serveurs qui demandent la playlist maîtresse à Twitch depuis leur propre
+    // IP. D'abord le relais de Ronflux (relais/worker.js, sur Cloudflare), puis des proxys publics
+    // de même API (TTV.LOL : luminous-ttv, TTV LOL PRO), dont les IP partagées reçoivent aussi la
+    // pub sur les chaînes les plus suivies (constaté 2026-12-15). Le serveur reçoit le nom de la
+    // chaîne et voit l'adresse IP, rien d'autre (ni cookie, ni en-tête, ni référent) ; sa réponse
+    // n'est acceptée que si elle ne mène qu'à Twitch, d'où vient toujours la vidéo. Essayés dans
+    // l'ordre ; [] pour ne jamais les utiliser.
+    playlistProxies: ['https://ronflux-relais.feitanx.com', 'https://eu.luminous.dev', 'https://eu2.luminous.dev', 'https://lb-as.cdn-perfprod.com'],
+
+    // Délai maximal d'une réponse de proxy, au-delà duquel on passe au suivant.
+    proxyTimeoutMs: 5000,
   };
 
   if (window.__ronflux) {
@@ -266,7 +279,83 @@
       if (u.searchParams.has('play_session_id')) u.searchParams.set('play_session_id', randomHex(16));
       const mResp = await realFetch(u.toString());
       if (!mResp.ok) throw new Error('usher HTTP ' + mResp.status);
-      const qualities = parseMaster(await mResp.text());
+      return fromMaster(type, await mResp.text(), want);
+    }
+
+    // --- Proxy de playlist (cfg.playlistProxies) -------------------------------
+
+    // Adresse servie par Twitch : https, sur ttvnw.net (playlists média et segments).
+    function isTwitchUrl(s) {
+      try {
+        const u = new URL(s);
+        return u.protocol === 'https:' && (u.hostname === 'ttvnw.net' || u.hostname.endsWith('.ttvnw.net'));
+      } catch (e) {
+        return false;
+      }
+    }
+
+    // Une playlist maîtresse de proxy n'est acceptée que si chacune de ses adresses (lignes et
+    // attributs URI="…") mène à Twitch : un proxy malveillant ne peut ni servir sa propre vidéo
+    // ni faire appeler un autre serveur par le lecteur.
+    function isTwitchOnlyMaster(text) {
+      if (!/^#EXTM3U/.test(text)) return false;
+      for (const raw of text.split('\n')) {
+        const line = raw.trim();
+        if (!line) continue;
+        if (!line.startsWith('#')) { if (!isTwitchUrl(line)) return false; continue; }
+        const re = /URI="([^"]*)"/g;
+        let m;
+        while ((m = re.exec(line)) !== null) if (!isTwitchUrl(m[1])) return false;
+      }
+      return true;
+    }
+
+    // Lecture du proxy sans rien qui identifie l'utilisateur auprès de lui (ni cookie, ni
+    // référent, ni en-tête : requête simple, sans pré-vérification CORS), bornée dans le temps et
+    // en taille.
+    function proxyText(url) {
+      const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      let timer = null;
+      const timeout = new Promise((resolve, reject) => {
+        timer = setTimeout(() => {
+          if (ctrl) ctrl.abort();
+          reject(new Error('pas de réponse en ' + Math.round(cfg.proxyTimeoutMs / 1000) + ' s'));
+        }, cfg.proxyTimeoutMs);
+      });
+      const req = realFetch(url, {
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        cache: 'no-store',
+        redirect: 'error',
+        signal: ctrl ? ctrl.signal : undefined,
+      }).then((r) => {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.text();
+      }).then((t) => {
+        if (t.length > 65536) throw new Error('réponse trop longue');
+        return t;
+      });
+      return Promise.race([req, timeout]).finally(() => clearTimeout(timer));
+    }
+
+    async function tryProxy(channel, candidate, want) {
+      // Nom de chaîne Twitch : lettres, chiffres et « _ ». Rien d'autre ne part vers le proxy.
+      if (!/^[a-z0-9_]{1,25}$/.test(channel)) throw new Error('nom de chaîne inattendu');
+      let codecs = null;
+      try { codecs = new URL(state.usherUrl).searchParams.get('supported_codecs'); } catch (e) { /* ignoré */ }
+      if (!codecs || !/^[a-z0-9.,]{1,40}$/i.test(codecs)) codecs = 'h264';
+      const query = 'platform=web&allow_source=true&allow_audio_only=true&fast_bread=true&supported_codecs=' + codecs;
+      // API TTV.LOL : /playlist/<chaîne>.m3u8?<paramètres usher>, encodé d'un bloc.
+      const url = candidate.proxy + '/playlist/' + encodeURIComponent(channel + '.m3u8?' + query);
+      const master = await proxyText(url);
+      if (!isTwitchOnlyMaster(master)) throw new Error('réponse refusée (adresse hors de Twitch)');
+      return fromMaster(candidate.type, master, want);
+    }
+
+    // Qualité la plus proche de `want` dans une playlist maîtresse, et sa playlist média lue
+    // directement chez Twitch.
+    async function fromMaster(type, masterText, want) {
+      const qualities = parseMaster(masterText);
       const q = pickQuality(qualities, want);
       if (!q) throw new Error('aucune qualité dans la playlist maîtresse');
       const pResp = await realFetch(q.url);
@@ -276,6 +365,15 @@
     }
 
     function candidateKey(c) { return c.type.playerType + '/' + c.type.platform + (c.session ? ' (session)' : ''); }
+
+    // Flux anonymes de Twitch qui ont reçu la pub au-delà desquels la chaîne est tenue pour
+    // verrouillée. Twitch décide la pub à la création de la session, d'après l'adresse IP qui
+    // appelle usher : quand il impose la pub à une IP sur une chaîne, toute session créée depuis
+    // cette IP la reçoit, quel que soit le type de lecteur, le jeton (même demandé ailleurs) ou la
+    // session de l'utilisateur, pendant plusieurs minutes (constaté 2026-12-15 : 17 min). Les
+    // types suivants ne feraient que servir d'autres pubs : seuls les proxys, qui créent la
+    // session depuis leur propre IP, peuvent encore donner le live.
+    const LOCK_AFTER = 2;
 
     // Candidats : chaque type de lecteur sans la session de l'utilisateur, puis avec. Connecté,
     // Twitch sert la pub sur presque tous les types (constaté 2026-12-05 : popout, frontpage,
@@ -288,14 +386,33 @@
       if (last) add(last);
       for (const type of cfg.backupPlayerTypes) add({ type, session: false });
       if (hasSession()) for (const type of cfg.backupPlayerTypes) add({ type, session: true });
+      // Proxys en tout dernier : seulement quand Twitch sert la pub à tous les types de lecteur.
+      // Un proxy qui a servi sur cette chaîne revient en tête (lastGoodType) : il connaît déjà la
+      // chaîne, et les types de lecteur viennent d'échouer sur elle.
+      for (const server of cfg.playlistProxies || []) {
+        let host = null;
+        try { const u = new URL(server); if (u.protocol === 'https:') host = u.host; } catch (e) { /* ignoré */ }
+        if (host) add({ type: { playerType: 'proxy', platform: host }, proxy: 'https://' + host, session: false });
+      }
 
+      let twitchAds = 0;
       for (const candidate of candidates) {
         const key = candidateKey(candidate);
         if (ad.tried.has(key)) continue;
+        if (!candidate.proxy && twitchAds >= LOCK_AFTER) continue;
         ad.tried.add(key);
         try {
-          const res = await tryType(ad.channel, candidate, want);
-          if (res.hasAd) { log('flux', key, ': contient aussi une pub'); continue; }
+          const res = candidate.proxy
+            ? await tryProxy(ad.channel, candidate, want)
+            : await tryType(ad.channel, candidate, want);
+          if (res.hasAd) {
+            log('flux', key, ': contient aussi une pub');
+            if (!candidate.proxy && !candidate.session && ++twitchAds === LOCK_AFTER && !ad.lockNoted) {
+              ad.lockNoted = true;
+              info('pub imposée sur', ad.channel, 'à cette adresse IP : types de lecteur suivants ignorés');
+            }
+            continue;
+          }
           info('pub ' + (ad.isMidroll ? 'mid-roll' : 'pre-roll') + ' bloquée → flux de secours', key, '(' + res.quality.name + ')');
           state.lastGoodType.set(ad.channel, candidate);
           ad.backup = { type: res.type, quality: res.quality };
@@ -599,6 +716,8 @@
       debug: CONFIG.debug,
       clientId: CONFIG.clientId,
       backupPlayerTypes: CONFIG.backupPlayerTypes,
+      playlistProxies: CONFIG.playlistProxies,
+      proxyTimeoutMs: CONFIG.proxyTimeoutMs,
       retryIntervalMs: CONFIG.retryIntervalMs,
       headers: capturedHeaders,
     };

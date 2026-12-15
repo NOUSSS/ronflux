@@ -91,6 +91,8 @@ function makeConsole(logs, where) {
 }
 
 // --- Faux réseau Twitch ---------------------------------------------------------------------
+const PROXY_HOSTS = ['ronflux-relais.feitanx.com', 'eu.luminous.dev', 'eu2.luminous.dev', 'lb-as.cdn-perfprod.com'];
+
 function mediaUrl(channel, type, quality) {
   return 'https://use1.playlist.ttvnw.net/v1/playlist/' + channel + '/' + encodeURIComponent(type) + '/' + quality + '.m3u8';
 }
@@ -142,16 +144,38 @@ function createNetwork() {
     // (chaîne, type) -> { media, live } : #EXT-X-MEDIA-SEQUENCE et #EXT-X-TWITCH-LIVE-SEQUENCE
     // (live null : pas de balise). Une session qui a reçu un pre-roll numérote à partir de 0.
     sequenceFor: () => ({ media: 500, live: 500 }),
+    // (chaîne, type) -> true : Twitch refuse le jeton (chaîne réservée aux abonnés…).
+    refuseToken: () => false,
+    // Proxys de playlist (API TTV.LOL) : hôte -> (chaîne) => texte de la playlist maîtresse,
+    // { status } pour une erreur HTTP, ou 'muet' pour une requête qui ne répond jamais. Par
+    // défaut, un proxy honnête : playlist maîtresse Twitch du type « proxy/<hôte> ».
+    proxies: {},
     log: [],
     count(kind) { return net.log.filter((r) => r.kind === kind).length; },
     async fetch(input, init) {
       const url = typeof input === 'string' ? input : input.url;
       const u = new URL(url);
+      if (PROXY_HOSTS.includes(u.hostname)) {
+        const m = u.pathname.match(/^\/playlist\/(.+)$/);
+        const inner = m ? decodeURIComponent(m[1]) : '';
+        const channel = inner.split('.m3u8')[0];
+        net.log.push({ kind: 'proxy', host: u.hostname, url, inner, init: init || {} });
+        const behave = net.proxies[u.hostname] || ((ch) => masterPlaylist(ch, 'proxy/' + u.hostname));
+        const res = behave(channel);
+        if (res === 'muet') return new Promise(() => {});
+        if (res && res.status) return new Response('', { status: res.status });
+        return text(res);
+      }
       if (u.hostname === 'gql.twitch.tv') {
         const v = JSON.parse(init.body).variables;
         const session = new Headers(init.headers).has('authorization');
         const type = v.playerType + '/' + v.platform + (session ? '+session' : '');
         net.log.push({ kind: 'gql', channel: v.login, type, session });
+        if (net.refuseToken(v.login, type)) {
+          return new Response(JSON.stringify({ errors: [{ message: 'forbidden' }], data: { streamPlaybackAccessToken: null } }), {
+            status: 200, headers: { 'content-type': 'application/json' },
+          });
+        }
         const token = { value: JSON.stringify({ channel: v.login, type }), signature: 'sig-test', __typename: 'PlaybackAccessToken' };
         return new Response(JSON.stringify({ data: { streamPlaybackAccessToken: token } }), {
           status: 200, headers: { 'content-type': 'application/json' },
@@ -171,6 +195,7 @@ function createNetwork() {
         net.log.push({ kind: 'media', channel: m[1], type, quality: m[3] });
         return text(mediaPlaylist(m[1], type, m[3], net.adFor(m[1], type), net.sequenceFor(m[1], type)));
       }
+      net.log.push({ kind: 'autre', url });
       return new Response('', { status: 404 });
     },
   };
@@ -290,7 +315,9 @@ function createEnv({ cookie } = {}) {
       fetch: (input, init) => net.fetch(input, init),
       postMessage: (data) => toPage(structuredClone(data)),
       addEventListener: (type, fn) => { if (type === 'message') listeners.push(fn); },
-      Response, Request, Headers, URL,
+      Response, Request, Headers, URL, AbortController,
+      setTimeout: clock.setTimeout,
+      clearTimeout: clock.clearTimer,
       crypto: globalThis.crypto,
     };
     g.self = g;

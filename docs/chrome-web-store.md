@@ -37,7 +37,8 @@ Twitch insère ses publicités directement dans le flux vidéo du live : un blo
 Si aucun flux sans publicité n'est disponible, le lecteur est masqué et le son coupé jusqu'à la fin de la publicité.
 
 • Lives Twitch uniquement : pas les rediffusions ni les clips.
-• Aucune donnée collectée, aucun compte, aucun serveur tiers : tout se passe dans votre navigateur, entre vous et Twitch.
+• Aucune donnée collectée, aucun compte.
+• Quand Twitch impose la publicité à votre adresse IP sur une chaîne, Ronflux demande la playlist du live à son relais (ronflux-relais.feitanx.com), puis à des proxys publics (luminous.dev, cdn-perfprod.com) : ils reçoivent le nom de la chaîne et voient votre adresse IP, rien d'autre. La vidéo vient toujours de Twitch.
 • Quelques domaines de bannières et de mesure publicitaire sont aussi bloqués, seulement sur twitch.tv.
 
 Pendant une publicité, la qualité peut baisser si le flux de secours ne propose pas la qualité d'origine, et le lecteur se recharge brièvement à la fin.
@@ -87,9 +88,10 @@ question.
 Tout le code de l'extension est dans le paquet. Le script de contenu exécute le worker du lecteur que la page Twitch charge elle-même, en y ajoutant le code de l'extension ; il ne télécharge et n'exécute aucun autre code.
 ```
 
-**Utilisation des données** : ne cocher aucune catégorie. Ronflux ne collecte, ne stocke et
-n'envoie aucune donnée : pas de compte, pas de statistiques, aucune requête vers un autre serveur
-que ceux de Twitch, que la page interroge déjà.
+**Utilisation des données** : cocher « Historique Web ». Ronflux ne stocke rien et n'a ni
+compte ni statistiques, mais quand Twitch impose la pub à l'IP de l'utilisateur sur une chaîne,
+il envoie le nom de cette chaîne au relais de Ronflux, puis à des proxys publics
+(`playlistProxies`), qui voient aussi l'adresse IP.
 
 Cocher les trois attestations :
 

@@ -63,11 +63,13 @@ test('utilisateur connecté : jeton de secours demandé sans sa session, avec en
   assert.equal(env.toast(), 'Pub bloquée');
   assert.equal(env.overlay(), null);
 
-  // Nouvelle pub où aucun flux anonyme n'est propre : la session sert en dernier recours.
+  // Nouvelle pub sur une chaîne qui refuse les jetons anonymes (réservée aux abonnés) : la
+  // session sert en dernier recours.
   env.net.adFor = () => false;
   await player.poll();
-  env.net.adFor = (channel, type) => (type === 'picture-by-picture/web+session' ? false : 'midroll');
-  assert.deepEqual(await player.poll(), LIVE('chan1', 'picture-by-picture/web+session'));
+  env.net.adFor = (channel, type) => (type === 'main' ? 'midroll' : false);
+  env.net.refuseToken = (channel, type) => !type.endsWith('+session');
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'highlighter/web+session'));
   assert.equal(env.overlay(), null);
   assert.deepEqual(env.warnings(), []);
 });
@@ -84,6 +86,114 @@ test('visiteur anonyme : pas de seconde série de jetons « avec session »', as
   assert.ok(gql.every((r) => !r.session));
   assert.equal(new Set(gql.map((r) => r.type)).size, gql.length, 'chaque type n’est demandé qu’une fois');
   assert.match(env.overlay(), /Pub masquée/);
+});
+
+// Tous les types de lecteur reçoivent la pub, sauf par un relais ou proxy, qui crée la session
+// depuis sa propre IP (constaté 2026-12-15).
+const ADS_EXCEPT_PROXY = (channel, type) => (type.startsWith('proxy/') ? false : 'preroll');
+
+test('pub sur tous les types de lecteur : proxy en dernier recours, sans rien qui identifie l’utilisateur', async () => {
+  const env = createEnv({ cookie: 'auth-token=jeton-test; unique_id=appareil-test' });
+  const player = env.startPlayer();
+  await player.loadChannel('chan1', { v2: true });
+  env.net.adFor = ADS_EXCEPT_PROXY;
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'proxy/ronflux-relais.feitanx.com'));
+  env.clock.runFrames();
+  assert.equal(env.toast(), 'Pub bloquée');
+  assert.equal(env.overlay(), null);
+
+  // Deux types anonymes avec la pub : la chaîne est verrouillée pour cette IP, aucun autre
+  // jeton (ni anonyme ni avec la session, qui part de la même IP) avant le proxy.
+  const kinds = env.net.log.map((r) => r.kind);
+  const proxyAt = kinds.indexOf('proxy');
+  assert.ok(proxyAt > kinds.lastIndexOf('gql'));
+  assert.deepEqual(env.net.log.filter((r) => r.kind === 'gql').map((r) => r.type), ['highlighter/web', 'popout/web']);
+  assert.equal(env.net.count('proxy'), 1);
+  assert.equal(env.logs.filter((l) => l.text.includes('pub imposée')).length, 1);
+
+  // Il ne reçoit que la chaîne et des paramètres de format : ni jeton, ni session de lecture,
+  // ni identifiant d'appareil, ni cookie, ni référent, ni en-tête.
+  const req = env.net.log[proxyAt];
+  assert.equal(req.inner, 'chan1.m3u8?platform=web&allow_source=true&allow_audio_only=true&fast_bread=true&supported_codecs=h264');
+  assert.equal(req.init.credentials, 'omit');
+  assert.equal(req.init.referrerPolicy, 'no-referrer');
+  assert.equal(req.init.headers, undefined);
+  assert.doesNotMatch(req.url, /jeton-test|appareil-test|play_session_id|sig|token/);
+
+  // Suite de la pub : la playlist média vient directement de Twitch, sans nouvel appel au proxy.
+  env.clock.advance(2000);
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'proxy/ronflux-relais.feitanx.com'));
+  assert.equal(env.net.count('proxy'), 1);
+  assert.deepEqual(env.warnings(), []);
+});
+
+test('proxy jamais appelé quand un type de lecteur échappe à la pub', async () => {
+  const env = createEnv();
+  const player = env.startPlayer();
+  await player.loadChannel('chan1');
+  env.net.adFor = (channel, type) => (type === 'main' || type === 'highlighter/web' ? 'midroll' : false);
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'popout/web'));
+  assert.equal(env.net.count('proxy'), 0);
+});
+
+test('réponse de proxy menant hors de Twitch : refusée, proxy suivant', async () => {
+  const env = createEnv();
+  const player = env.startPlayer();
+  await player.loadChannel('chan1');
+  env.net.adFor = ADS_EXCEPT_PROXY;
+  env.net.proxies['ronflux-relais.feitanx.com'] = () => ({ status: 502 });
+  env.net.proxies['eu.luminous.dev'] = () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1920x1080,IVS-NAME="1080p60"\nhttps://video.exemple.test/live.m3u8\n';
+  env.net.proxies['eu2.luminous.dev'] = () => '#EXTM3U\n#EXT-X-MEDIA:TYPE=VIDEO,URI="http://use1.playlist.ttvnw.net/x.m3u8"\n';
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'proxy/lb-as.cdn-perfprod.com'));
+  assert.ok(env.net.log.every((r) => !String(r.url || '').includes('exemple.test')));
+  assert.deepEqual(env.net.log.filter((r) => r.kind === 'proxy').map((r) => r.host), ['ronflux-relais.feitanx.com', 'eu.luminous.dev', 'eu2.luminous.dev', 'lb-as.cdn-perfprod.com']);
+});
+
+test('proxy muet ou en erreur : proxy suivant, puis masque si aucun ne répond', async () => {
+  const env = createEnv();
+  const player = env.startPlayer();
+  await player.loadChannel('chan1');
+  env.net.adFor = ADS_EXCEPT_PROXY;
+  env.net.proxies['ronflux-relais.feitanx.com'] = () => ({ status: 503 });
+  env.net.proxies['eu.luminous.dev'] = () => 'muet';
+  env.net.proxies['eu2.luminous.dev'] = () => ({ status: 502 });
+  const first = player.poll();
+  await env.settle();
+  env.clock.advance(5000);
+  assert.deepEqual(await first, LIVE('chan1', 'proxy/lb-as.cdn-perfprod.com'));
+
+  // Aucun proxy : la pub est masquée, comme avant.
+  env.net.adFor = () => false;
+  await player.poll();
+  env.net.adFor = ADS_EXCEPT_PROXY;
+  for (const host of ['ronflux-relais.feitanx.com', 'eu.luminous.dev', 'eu2.luminous.dev', 'lb-as.cdn-perfprod.com']) env.net.proxies[host] = () => ({ status: 503 });
+  assert.deepEqual(await player.poll(), AD);
+  env.clock.runFrames();
+  assert.match(env.overlay(), /Pub masquée/);
+});
+
+test('proxy qui a servi sur une chaîne : essayé en premier à la pub suivante', async () => {
+  const env = createEnv();
+  const player = env.startPlayer();
+  await player.loadChannel('chan1');
+  env.net.adFor = ADS_EXCEPT_PROXY;
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'proxy/ronflux-relais.feitanx.com'));
+  env.net.adFor = () => false;
+  await player.poll();
+  const before = env.net.log.length;
+  env.net.adFor = ADS_EXCEPT_PROXY;
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'proxy/ronflux-relais.feitanx.com'));
+  assert.equal(env.net.log.slice(before).filter((r) => r.kind === 'gql').length, 0);
+});
+
+test('playlistProxies vide : aucun appel à un proxy', async () => {
+  const env = createEnv();
+  env.window.__ronflux.config.playlistProxies = [];
+  const player = env.startPlayer();
+  await player.loadChannel('chan1');
+  env.net.adFor = ADS_EXCEPT_PROXY;
+  assert.deepEqual(await player.poll(), AD);
+  assert.equal(env.net.count('proxy'), 0);
 });
 
 const mediaSequence = (text) => +text.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/)[1];
@@ -193,8 +303,9 @@ test('bug 2 : tous les secours ont la pub, masque, puis nouvel essai et retour d
   assert.ok(overlay, 'le lecteur doit être masqué');
   assertUiText(overlay);
   assert.equal(env.dom.video.muted, true);
-  const types = env.window.__ronflux.config.backupPlayerTypes.length;
-  assert.equal(env.net.count('gql'), types, 'chaque type de secours doit être essayé une fois');
+  // Verrou : deux types anonymes avec la pub suffisent, les autres ne sont pas demandés.
+  const types = 2;
+  assert.equal(env.net.count('gql'), types);
 
   // Pendant le délai avant un nouvel essai (10 s) : aucune recherche, le masque reste.
   for (let i = 0; i < 4; i++) {
@@ -205,10 +316,10 @@ test('bug 2 : tous les secours ont la pub, masque, puis nouvel essai et retour d
   assert.ok(env.overlay());
   assert.equal(env.dom.video.muted, true);
 
-  // Un secours redevient propre : au bout des 10 s, nouvelle recherche et retour du live.
-  cleanType = 'site/ios';
+  // Le verrou se lève : au bout des 10 s, nouvelle recherche et retour du live.
+  cleanType = 'highlighter/web';
   env.clock.advance(2000);
-  assert.deepEqual(await player.poll(), LIVE('chan1', 'site/ios'));
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'highlighter/web'));
   assert.equal(env.overlay(), null);
   assert.equal(env.dom.video.muted, false);
   assert.equal(env.toast(), 'Pub bloquée');

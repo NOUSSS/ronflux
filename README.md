@@ -22,9 +22,9 @@ Twitch ne charge pas ses pubs vidéo depuis un domaine publicitaire : elles sont
 domaine classique. Le script agit donc au niveau du lecteur :
 
 0. La page demande un jeton d'accès GraphQL (`PlaybackAccessToken`) avec le type de lecteur
-   `site`. Le script réécrit cette requête pour demander le type `highlighter`, auquel Twitch ne
-   sert pas de pre-roll (constaté le 7 décembre 2026 ; c'était `popout` jusque-là) : la plupart
-   des pubs disparaissent avant même d'avoir à changer de flux. Option `forceMainPlayerType`.
+   `site`. Le script réécrit cette requête pour demander le type `highlighter`, qui reçoit
+   rarement un pre-roll (constaté le 7 décembre 2026 ; c'était `popout` jusque-là). Option
+   `forceMainPlayerType`.
 1. Le lecteur Twitch (Amazon IVS Player SDK depuis 2026) tourne dans un Web Worker créé une seule
    fois au démarrage de la page. Le script remplace `window.Worker` pour envelopper ce worker et y
    installer un hook sur `fetch()`. Il doit donc s'exécuter avant tout script Twitch
@@ -42,6 +42,13 @@ domaine classique. Le script agit donc au niveau du lecteur :
 3. À la fin de la pub, le flux d'origine reprend, renuméroté comme le flux de secours. Après un
    mid-roll, le lecteur est aussi rechargé pour se resynchroniser ; jamais après un pre-roll, car le
    rechargement en ferait servir un autre.
+   Twitch décide la pub à la création de la session de lecture, d'après l'adresse IP qui
+   appelle usher, et l'impose parfois à une IP sur une chaîne pendant plusieurs minutes : tous
+   les types de lecteur la reçoivent alors. Dès que deux types anonymes ont la pub, le script
+   cesse d'en essayer d'autres et demande la playlist maîtresse à un serveur qui crée la session
+   depuis sa propre IP : d'abord le relais de Ronflux (`relais/`, sur Cloudflare), puis des
+   proxys publics de même API (`playlistProxies`). Seule cette playlist de quelques kilo-octets
+   passe par eux ; la vidéo vient toujours de Twitch.
 4. Si aucun flux de secours sans pub n'est trouvé, le lecteur est masqué et le son coupé le temps
    de la pub, et une nouvelle recherche est lancée toutes les 10 s (configurable).
 
@@ -344,7 +351,9 @@ Tout se règle dans l'objet `CONFIG` en tête de `src/ronflux.user.js` :
 | `minReloadIntervalMs` | `45000` | Délai minimal entre deux rechargements automatiques |
 | `retryIntervalMs` | `10000` | Délai avant de rechercher à nouveau un flux de secours après un échec |
 | `backupPlayerTypes` | liste | Types de lecteur essayés dans l'ordre pour obtenir un flux sans pub |
-| `forceMainPlayerType` | `'highlighter'` | Type de lecteur demandé pour le flux principal à la place de `site` (pas de pre-roll) ; `null` pour désactiver |
+| `forceMainPlayerType` | `'highlighter'` | Type de lecteur demandé pour le flux principal à la place de `site` (moins de pre-rolls) ; `null` pour désactiver |
+| `playlistProxies` | relais, puis proxys publics | Serveurs (API TTV.LOL) qui demandent la playlist maîtresse depuis leur IP quand Twitch impose la pub à celle de l'utilisateur ; `[]` pour ne jamais les utiliser |
+| `proxyTimeoutMs` | `5000` | Délai maximal d'une réponse de relais ou de proxy |
 
 Twitch change régulièrement quels types de lecteur reçoivent des pubs. Si les pubs reviennent,
 c'est en général `backupPlayerTypes` qu'il faut réordonner ou compléter : la console indique
@@ -429,6 +438,16 @@ Mesures faites sur twitch.tv depuis la France, sans compte :
   hors web restent sans pub mais n'ont que deux qualités basses. D'où `highlighter` en premier
   secours et pour le flux principal. Une session de secours qui a eu son pre-roll passe au
   direct ensuite, mais ses segments de pub restent en tête de playlist.
+- 15 décembre 2026, sans compte : Twitch décide la pub à la création de la session, d'après
+  l'adresse IP qui appelle usher. Pour certains couples IP et chaîne, il impose un pre-roll à
+  toute nouvelle session pendant environ 17 minutes : tous les types de lecteur, tous les
+  Client-ID (web, android, tv), avec ou sans Device-Id ni session ; un jeton demandé depuis une
+  autre IP mais présenté à usher depuis l'IP verrouillée reçoit aussi la pub. Une session créée
+  depuis une autre IP reste sans pub quand le lecteur la lit depuis l'IP verrouillée. Les proxys
+  publics (luminous-ttv, TTV LOL PRO) recevaient eux aussi la pub sur les chaînes les plus
+  suivies. Dans le navigateur, le flux principal reçoit un pre-roll environ une fois sur dix
+  quel que soit son type (`site`, `highlighter`, `popout`, `embed`). D'où l'arrêt de la
+  recherche après deux types avec pub et le relais de Ronflux.
 - Test de bout en bout : pub pre-roll détectée dans le worker du lecteur, playlist de secours
   sans pub (même qualité) renvoyée au lecteur à la place, notification affichée.
 - `usherV2` (`/api/v2/channel/hls/`) est un drapeau que Twitch active compte par compte (le
@@ -448,11 +467,26 @@ Mesures faites sur twitch.tv depuis la France, sans compte :
   `*.playlist.ttvnw.net/v1/playlist/`, noms de qualité `IVS-NAME`).
 - **1.0.0** — Version initiale.
 
+## Relais
+
+`relais/worker.js` est un Worker Cloudflare (`ronflux-relais.feitanx.com`) qui, pour
+`GET /playlist/<chaîne>.m3u8?supported_codecs=…` (chemin encodé d'un bloc, comme l'API TTV.LOL),
+demande un jeton anonyme `highlighter` et la playlist maîtresse à Twitch, puis la renvoie telle
+quelle. Il ne reçoit que le nom de la chaîne et les codecs ; Ronflux n'accepte sa réponse que si
+toutes ses adresses mènent à Twitch. Déploiement, par la connexion wrangler du compte :
+
+```powershell
+cd relais; node ..\tools\deploy\node_modules\wrangler\bin\wrangler.js deploy
+```
+
 ## Limites connues
 
 - Pendant une pub, la qualité peut baisser si le flux de secours n'offre pas la qualité d'origine
   (le script choisit la plus proche). Un court rechargement du lecteur a lieu à la fin d'un mid-roll.
 - Seuls les lives sont traités, pas les VOD ni les clips.
+- Quand Twitch impose la pub à l'IP de l'utilisateur sur une chaîne, le live ne s'affiche que si
+  le relais (ou un proxy) obtient une session sans pub ; sinon le lecteur reste masqué le temps
+  de la pub.
 - Le script dépend de détails internes de Twitch (worker du lecteur, format des playlists,
   composant React du lecteur). Une refonte côté Twitch peut le casser : vérifier la console.
 - Twitch propose Turbo et les abonnements aux chaînes comme moyens officiels de ne pas voir de
