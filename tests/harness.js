@@ -121,7 +121,12 @@ function mediaPlaylist(channel, type, quality, ad, seq) {
     );
     lines.push('#EXTINF:2.000,Amazon', 'https://ads.test/segment-1.ts');
   } else {
-    lines.push('#EXTINF:2.000,live', 'https://video-edge.test/' + channel + '/' + encodeURIComponent(type) + '/' + quality + '/1.ts');
+    const base = 'https://video-edge.test/' + channel + '/' + encodeURIComponent(type) + '/' + quality + '/';
+    // Comme Twitch : deux segments annoncés d'avance, que le lecteur charge sous les numéros
+    // suivant le dernier #EXTINF.
+    const n = seq.segments || 1;
+    for (let i = 0; i < n; i++) lines.push('#EXTINF:2.000,live', base + (seq.media + i) + '.ts');
+    lines.push('#EXT-X-TWITCH-PREFETCH:' + base + (seq.media + n) + '.ts', '#EXT-X-TWITCH-PREFETCH:' + base + (seq.media + n + 1) + '.ts');
   }
   return lines.join('\n') + '\n';
 }
@@ -163,7 +168,8 @@ function createNetwork() {
     // « +session » quand le jeton a été demandé avec l'en-tête Authorization de l'utilisateur.
     adFor: () => false,
     // (chaîne, type) -> { media, live } : #EXT-X-MEDIA-SEQUENCE et #EXT-X-TWITCH-LIVE-SEQUENCE
-    // (live null : pas de balise). Une session qui a reçu un pre-roll numérote à partir de 0.
+    // (live null : pas de balise), segments : nombre de segments du live (1 par défaut). Une
+    // session qui a reçu un pre-roll numérote à partir de 0.
     sequenceFor: () => ({ media: 500, live: 500 }),
     // (chaîne, type) -> true : Twitch refuse le jeton (chaîne réservée aux abonnés…).
     refuseToken: () => false,

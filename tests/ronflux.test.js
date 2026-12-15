@@ -208,7 +208,10 @@ test('mid-roll : rediffusion en cours d’enregistrement préparée au chargemen
   await player.loadChannel('chan1');
   const live = await player.poll();
   assert.deepEqual(live, LIVE('chan1', 'main'));
-  const lastLive = mediaSeq(player.lastText) + segmentCount(player.lastText) - 1;
+  // Dernier numéro chez le lecteur : les segments complets, puis les deux annoncés d'avance.
+  const prefetch = (player.lastText.match(/^#EXT-X-TWITCH-PREFETCH:/gm) || []).length;
+  assert.equal(prefetch, 2);
+  const lastLive = mediaSeq(player.lastText) + segmentCount(player.lastText) - 1 + prefetch;
   assert.equal(env.net.count('vodmaster'), 1, 'rediffusion préparée dès la playlist maîtresse');
 
   env.net.adFor = ADS_EVERYWHERE;
@@ -228,14 +231,24 @@ test('mid-roll : rediffusion en cours d’enregistrement préparée au chargemen
   // Horodatages différents du live : discontinuité avant le premier segment de la rediffusion.
   assert.match(first, /#EXT-X-DISCONTINUITY-SEQUENCE:0\n[\s\S]*#EXT-X-DISCONTINUITY\n#EXTINF/);
 
-  // La rediffusion avance : un segment de plus, numéro suivant, sans nouvelle recherche.
+  // La rediffusion avance : un segment de plus, sans nouvelle recherche. Le premier, qui porte
+  // la discontinuité, reste : la fenêtre s'allonge.
   const lookups = env.net.count('vodlookup');
   vod.length = 51;
   env.clock.advance(2000);
   assert.deepEqual(await player.poll(), LIVE('chan1', 'vod'));
-  assert.equal(mediaSeq(player.lastText), mediaSeq(first) + 1);
+  assert.equal(mediaSeq(player.lastText), mediaSeq(first));
+  assert.equal(segmentCount(player.lastText), 4);
+  assert.match(player.lastText, /#EXT-X-DISCONTINUITY\n#EXTINF/);
   assert.match(player.lastText, /\/50\.ts$/m);
   assert.equal(env.net.count('vodlookup'), lookups);
+  // Au-delà de six segments, elle glisse.
+  vod.length = 54;
+  env.clock.advance(2000);
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'vod'));
+  assert.equal(mediaSeq(player.lastText), mediaSeq(first) + 1);
+  assert.equal(segmentCount(player.lastText), 6);
+  assert.match(player.lastText, /#EXT-X-DISCONTINUITY-SEQUENCE:1\n/);
 
   // Fin de la pub, une minute plus tard : le flux d'origine reprend, numéroté à la suite
   // immédiate de la rediffusion.
@@ -243,7 +256,7 @@ test('mid-roll : rediffusion en cours d’enregistrement préparée au chargemen
   env.net.sequenceFor = () => ({ media: 530, live: 530 });
   env.clock.advance(2000);
   assert.deepEqual(await player.poll(), LIVE('chan1', 'main'));
-  assert.equal(mediaSeq(player.lastText), mediaSeq(first) + 1 + 3);
+  assert.equal(mediaSeq(player.lastText), mediaSeq(first) + 7);
   assert.equal((player.lastText.match(/^#EXT-X-DISCONTINUITY$/gm) || []).length, 1);
   assert.match(player.lastText, /#EXT-X-DISCONTINUITY-SEQUENCE:1/);
   assert.deepEqual(env.warnings(), []);
@@ -267,6 +280,33 @@ test('pre-roll au lancement, toutes les sessions avec pub : rediffusion dès la 
   env.clock.advance(2000);
   assert.deepEqual(await player.poll(), LIVE('chan1', 'main'));
   assert.equal(mediaSeq(player.lastText), 8);
+});
+
+test('retour au live après la rediffusion : seuls les derniers segments, à la suite, sans erreur', async () => {
+  const env = createEnv();
+  env.net.vodFor = () => ({ id: '77', length: 8 });
+  env.net.adFor = () => 'preroll';
+  env.net.sequenceFor = () => ({ media: 0, live: 900 });
+  const player = env.startPlayer();
+  await player.loadChannel('chan1');
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'vod'));
+  // Fenêtre complète d'une trentaine de secondes, numérotée bien au-delà de la rediffusion.
+  env.net.adFor = () => false;
+  env.net.sequenceFor = () => ({ media: 40, live: 940, segments: 15 });
+  env.clock.advance(2000);
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'main'));
+  const text = player.lastText;
+  assert.equal(mediaSeq(text), 3);
+  assert.equal(segmentCount(text), 3);
+  assert.match(text, /^#EXT-X-DISCONTINUITY\n#EXTINF:2\.000,live\nhttps:\/\/video-edge\.test\/chan1\/main\/[^/]+\/52\.ts$/m);
+  assert.equal((text.match(/^#EXT-X-TWITCH-PREFETCH:/gm) || []).length, 2);
+  // Le live avance : segments suivants seulement, numéros continus.
+  env.net.sequenceFor = () => ({ media: 41, live: 941, segments: 15 });
+  env.clock.advance(2000);
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'main'));
+  assert.equal(mediaSeq(player.lastText), 3);
+  assert.equal(segmentCount(player.lastText), 4);
+  assert.match(player.lastText, /\/55\.ts\n#EXT-X-TWITCH-PREFETCH/);
 });
 
 test('rediffusion perdue puis reprise pendant la même pub : numéros nouveaux et discontinuité', async () => {

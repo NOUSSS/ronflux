@@ -154,6 +154,7 @@
       lastSource: null,        // 'live' (sessions Twitch) ou 'vod' : origine des derniers segments
       discAt: [],              // numéros des segments qui suivent un changement d'origine
       liveOffset: 0,           // décalage des numéros du live depuis un retour de la rediffusion
+      liveFloor: 0,            // premier numéro d'origine du live donné au lecteur depuis ce retour
     };
 
     const log = (...a) => { if (cfg.debug) console.log(TAG, ...a); };
@@ -391,6 +392,7 @@
     // de pub : le lecteur reçoit ses derniers segments comme s'ils étaient le live.
 
     const VOD_WINDOW = 3; // segments de rediffusion (10 s chacun) donnés au lecteur
+    const VOD_KEEP = 6;   // au plus, tant que le premier donné pendant cette pub y reste
 
     async function recordingVodId(channel) {
       const resp = await realFetch('https://gql.twitch.tv/gql', {
@@ -409,9 +411,9 @@
       return node && node.status === 'RECORDING' && /^\d+$/.test(String(node.id)) ? String(node.id) : null;
     }
 
-    // Playlist média de la rediffusion réécrite en live : ses VOD_WINDOW derniers segments, en
-    // adresses absolues, numérotés à la suite de ce que le lecteur a déjà reçu (un numéro plus
-    // petit serait pris pour un segment déjà lu). Après la pub, le flux d'origine repart avec les
+    // Playlist média de la rediffusion réécrite en live : ses VOD_WINDOW derniers segments (voir
+    // VOD_KEEP), en adresses absolues, numérotés à la suite de ce que le lecteur a déjà reçu (un
+    // numéro plus petit serait pris pour un segment déjà lu). Après la pub, le flux d'origine repart avec les
     // numéros du live (toLiveSequence), plus grands : le lecteur avance sans rien relire.
     async function vodText(ad, url) {
       const resp = await realFetch(url);
@@ -443,8 +445,17 @@
         if (dur != null) { segs.push({ dur, url: new URL(line, url).href, index: start + segs.length }); dur = null; }
       }
       if (!segs.length) throw new Error('rediffusion vide');
-      const tail = segs.slice(-VOD_WINDOW);
-      if (ad.vodOffset == null) ad.vodOffset = state.lastSeq + 1 - tail[0].index;
+      const lastIndex = segs[segs.length - 1].index;
+      if (ad.vodOffset == null) {
+        ad.vodFirst = segs[Math.max(0, segs.length - VOD_WINDOW)].index;
+        ad.vodOffset = state.lastSeq + 1 - ad.vodFirst;
+      }
+      // Le premier segment donné reste dans la fenêtre (jusqu'à VOD_KEEP segments) : il porte le
+      // #EXT-X-DISCONTINUITY. Sorti trop tôt (la rediffusion avance d'un segment juste après le
+      // passage), le lecteur ne voyait plus la balise, ne recalait pas l'horloge et restait figé
+      // jusqu'à la fin de la pub (constaté 2026-12-15).
+      const from = Math.max(Math.min(ad.vodFirst, lastIndex - VOD_WINDOW + 1), lastIndex - VOD_KEEP + 1);
+      const tail = segs.filter((x) => x.index >= from);
       const target = Math.ceil(Math.max.apply(null, tail.map((x) => x.dur)));
       const out = ['#EXTM3U', '#EXT-X-VERSION:' + (map ? 6 : 3), '#EXT-X-TARGETDURATION:' + target,
         '#EXT-X-MEDIA-SEQUENCE:' + (tail[0].index + ad.vodOffset)];
@@ -706,6 +717,7 @@
         state.lastSource = null;
         state.discAt = [];
         state.liveOffset = 0;
+        state.liveFloor = 0;
         state.qualities = parseMaster(text);
         state.byUrl = new Map(state.qualities.map((q) => [q.url, q]));
         log('playlist maîtresse', channel, state.qualities.map((q) => q.name));
@@ -764,27 +776,50 @@
     // segment tant qu'il est dans la playlist ; EXT-X-DISCONTINUITY-SEQUENCE compte celles qui en
     // sont sorties.
     //
-    // Au retour de la rediffusion, le live est numéroté à la suite immédiate de ses segments
-    // (liveOffset, gardé jusqu'à la prochaine playlist maîtresse) : sans cela, le lecteur voit
-    // un trou de plusieurs centaines de segments et reste figé une quinzaine de secondes.
+    // Au retour de la rediffusion, seuls les LIVE_KEEP derniers segments du live sont donnés au
+    // lecteur, numérotés à la suite immédiate de la rediffusion (liveOffset, gardé jusqu'à la
+    // prochaine playlist maîtresse) ; les plus anciens sont retirés tant que leur numéro
+    // d'origine est sous liveFloor. Sans la renumérotation, le lecteur voit un trou de plusieurs centaines de
+    // segments et se fige une quinzaine de secondes. Avec toute la fenêtre (une trentaine de
+    // secondes), il les mettait toutes en mémoire et restait autant en retard sur le live ; au
+    // mid-roll suivant, la rediffusion, en retard d'autant, tombait dans cette mémoire et
+    // l'image restait figée jusqu'à la fin de la pub (constaté 2026-12-15).
+    const LIVE_KEEP = 3;
+
     function noteSeq(text, source) {
       const m = text.match(/^#EXT-X-MEDIA-SEQUENCE:(\d+)\s*$/m);
       if (!m) return text;
-      const count = (text.match(/^#EXTINF:/gm) || []).length;
-      if (!count) return text;
+      if (!/^#EXTINF:/m.test(text)) return text;
       if (source === 'live') {
         const raw = parseInt(m[1], 10);
-        if (state.lastSource === 'vod') state.liveOffset = state.lastSeq + 1 - raw;
-        if (state.liveOffset) text = text.replace(/^#EXT-X-MEDIA-SEQUENCE:\d+\s*$/m, '#EXT-X-MEDIA-SEQUENCE:' + (raw + state.liveOffset));
+        if (state.lastSource === 'vod') {
+          // Numéros d'origine : retirer d'abord, renuméroter ensuite, sans jamais passer par un
+          // numéro négatif.
+          const n = (text.match(/^#EXTINF:/gm) || []).length;
+          state.liveFloor = raw + Math.max(0, n - LIVE_KEEP);
+          state.liveOffset = state.lastSeq + 1 - state.liveFloor;
+        }
+        const drop = state.liveFloor - raw;
+        if (drop > 0) text = dropLeadingSegments(text, drop);
+        if (state.liveOffset) {
+          text = text.replace(/^#EXT-X-MEDIA-SEQUENCE:(\d+)\s*$/m, (all, n) => '#EXT-X-MEDIA-SEQUENCE:' + (parseInt(n, 10) + state.liveOffset));
+        }
       }
+      const count = (text.match(/^#EXTINF:/gm) || []).length;
+      if (!count) return text;
       const first = parseInt(text.match(/^#EXT-X-MEDIA-SEQUENCE:(\d+)\s*$/m)[1], 10);
+      // Les segments annoncés d'avance (#EXT-X-TWITCH-PREFETCH) prennent, chez le lecteur, les
+      // numéros qui suivent le dernier #EXTINF : la rediffusion doit commencer après eux. Sur ces
+      // numéros, le lecteur sautait son premier segment, et la discontinuité avec lui, puis
+      // restait figé (constaté 2026-12-15).
+      const prefetch = (text.match(/^#EXT-X-TWITCH-PREFETCH:/gm) || []).length;
       const last = first + count - 1;
       if (state.lastSource && source !== state.lastSource && last > state.lastSeq) {
         state.discAt.push(Math.max(first, state.lastSeq + 1));
         if (state.discAt.length > 20) state.discAt.shift();
       }
       state.lastSource = source;
-      state.lastSeq = Math.max(state.lastSeq, last);
+      state.lastSeq = Math.max(state.lastSeq, last + prefetch);
       if (!state.discAt.length) return text;
       const before = state.discAt.filter((n) => n < first).length;
       // La balise précède toutes celles du segment (#EXT-X-MAP, date…) : un nouveau
@@ -810,6 +845,22 @@
     // attendrait des segments plus récents que ceux du secours (image figée, parfois plus d'une
     // minute). La session donne la correspondance avec le live dans #EXT-X-TWITCH-LIVE-SEQUENCE
     // (constaté 2026-11-11) : on la reprend comme numéro de séquence.
+    // Retire les `count` premiers segments (#EXTINF, date et adresse ; les autres balises
+    // restent) et avance #EXT-X-MEDIA-SEQUENCE d'autant.
+    function dropLeadingSegments(text, count) {
+      const out = [];
+      let pending = [];
+      let dropped = 0;
+      for (const line of text.split('\n')) {
+        if (dropped < count) {
+          if (/^#EXT(INF:|-X-PROGRAM-DATE-TIME:)/.test(line)) { pending.push(line); continue; }
+          if (line && !line.startsWith('#') && pending.length) { pending = []; dropped++; continue; }
+        }
+        out.push(line);
+      }
+      return out.join('\n').replace(/^#EXT-X-MEDIA-SEQUENCE:(\d+)\s*$/m, (all, n) => '#EXT-X-MEDIA-SEQUENCE:' + (parseInt(n, 10) + dropped));
+    }
+
     function toLiveSequence(text) {
       const live = text.match(/^#EXT-X-TWITCH-LIVE-SEQUENCE:(\d+)\s*$/m);
       if (!live) return text;
