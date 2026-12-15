@@ -91,7 +91,7 @@ function makeConsole(logs, where) {
 }
 
 // --- Faux réseau Twitch ---------------------------------------------------------------------
-const PROXY_HOSTS = ['ronflux-relais.feitanx.com', 'eu.luminous.dev', 'eu2.luminous.dev', 'lb-as.cdn-perfprod.com'];
+const PROXY_HOSTS = ['eu.luminous.dev', 'eu2.luminous.dev', 'lb-as.cdn-perfprod.com'];
 
 function mediaUrl(channel, type, quality) {
   return 'https://use1.playlist.ttvnw.net/v1/playlist/' + channel + '/' + encodeURIComponent(type) + '/' + quality + '.m3u8';
@@ -127,14 +127,35 @@ function mediaPlaylist(channel, type, quality, ad, seq) {
 }
 
 // Ce que le lecteur a reçu : une pub, ou le live de telle chaîne, tel type, telle qualité.
+function vodMaster(channel, id) {
+  const lines = ['#EXTM3U'];
+  for (const q of QUALITIES) {
+    lines.push('#EXT-X-MEDIA:TYPE=VIDEO,GROUP-ID="' + q.name + '",NAME="' + q.name + '",AUTOSELECT=YES,DEFAULT=YES');
+    lines.push('#EXT-X-STREAM-INF:BANDWIDTH=' + q.bandwidth + ',RESOLUTION=' + q.width + 'x' + q.height +
+      ',VIDEO="' + q.name + '",FRAME-RATE=' + q.fps + '.000');
+    lines.push('https://vod.cloudfront.test/' + channel + '_' + id + '/' + q.name + '/index-dvr.m3u8');
+  }
+  return lines.join('\n') + '\n';
+}
+
+// Rediffusion en cours d'enregistrement : `length` segments de 10 s, adresses relatives.
+function vodMedia(length) {
+  const lines = ['#EXTM3U', '#EXT-X-VERSION:3', '#EXT-X-TARGETDURATION:10', '#EXT-X-PLAYLIST-TYPE:EVENT', '#EXT-X-MEDIA-SEQUENCE:0'];
+  for (let i = 0; i < length; i++) lines.push('#EXTINF:10.000,', i + '.ts');
+  return lines.join('\n') + '\n';
+}
+
 function describe(text) {
   if (text.includes(AD_MARKER)) return { ad: true };
+  const v = text.match(/https:\/\/vod\.cloudfront\.test\/([^_/]+)_[^/]+\/([^/]+)\/\d+\.ts/);
+  if (v) return { ad: false, channel: v[1], type: 'vod', quality: v[2] };
   const m = text.match(/https:\/\/video-edge\.test\/([^/]+)\/([^/]+)\/([^/]+)\/\d+\.ts/);
   if (!m) throw new Error('playlist inattendue :\n' + text);
   return { ad: false, channel: m[1], type: decodeURIComponent(m[2]), quality: m[3] };
 }
 
 function createNetwork() {
+  const vodChannels = {}; // id de rediffusion -> chaîne
   const text = (body) => new Response(body, { status: 200, headers: { 'content-type': 'application/vnd.apple.mpegurl' } });
   const net = {
     // (chaîne, type) -> false | 'midroll' | 'preroll'. Type « main » : le flux du lecteur ;
@@ -146,6 +167,8 @@ function createNetwork() {
     sequenceFor: () => ({ media: 500, live: 500 }),
     // (chaîne, type) -> true : Twitch refuse le jeton (chaîne réservée aux abonnés…).
     refuseToken: () => false,
+    // (chaîne) -> null | { id, length } : rediffusion en cours d'enregistrement (aucune par défaut).
+    vodFor: () => null,
     // Proxys de playlist (API TTV.LOL) : hôte -> (chaîne) => texte de la playlist maîtresse,
     // { status } pour une erreur HTTP, ou 'muet' pour une requête qui ne répond jamais. Par
     // défaut, un proxy honnête : playlist maîtresse Twitch du type « proxy/<hôte> ».
@@ -167,7 +190,20 @@ function createNetwork() {
         return text(res);
       }
       if (u.hostname === 'gql.twitch.tv') {
-        const v = JSON.parse(init.body).variables;
+        const body = JSON.parse(init.body);
+        const v = body.variables;
+        const json = (o) => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json' } });
+        if (/videos\(/.test(body.query)) {
+          net.log.push({ kind: 'vodlookup', channel: v.login });
+          const vod = net.vodFor(v.login);
+          if (vod) vodChannels[vod.id] = v.login;
+          return json({ data: { user: { videos: { edges: vod ? [{ node: { id: vod.id, status: 'RECORDING' } }] : [] } } } });
+        }
+        if (v.isVod) {
+          net.log.push({ kind: 'vodtoken', id: v.vodID });
+          const token = { value: JSON.stringify({ vod: v.vodID }), signature: 'sig-test', __typename: 'PlaybackAccessToken' };
+          return json({ data: { videoPlaybackAccessToken: token } });
+        }
         const session = new Headers(init.headers).has('authorization');
         const type = v.playerType + '/' + v.platform + (session ? '+session' : '');
         net.log.push({ kind: 'gql', channel: v.login, type, session });
@@ -180,6 +216,18 @@ function createNetwork() {
         return new Response(JSON.stringify({ data: { streamPlaybackAccessToken: token } }), {
           status: 200, headers: { 'content-type': 'application/json' },
         });
+      }
+      if (u.hostname === 'usher.ttvnw.net' && u.pathname.startsWith('/vod/')) {
+        const id = u.pathname.slice(5).replace('.m3u8', '');
+        const channel = vodChannels[id];
+        net.log.push({ kind: 'vodmaster', id });
+        return channel ? text(vodMaster(channel, id)) : new Response('', { status: 404 });
+      }
+      if (u.hostname === 'vod.cloudfront.test') {
+        const m = u.pathname.match(/^\/([^_/]+)_([^/]+)\/([^/]+)\/index-dvr\.m3u8$/);
+        const vod = m && net.vodFor(m[1]);
+        net.log.push({ kind: 'vodmedia', channel: m && m[1], quality: m && m[3] });
+        return vod ? text(vodMedia(vod.length)) : new Response('', { status: 404 });
       }
       if (u.hostname === 'usher.ttvnw.net') {
         const m = u.pathname.match(/\/channel\/hls\/([^./]+)\.m3u8$/);

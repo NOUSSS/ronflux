@@ -38,7 +38,7 @@ Si aucun flux sans publicité n'est disponible, le lecteur est masqué et le son
 
 • Lives Twitch uniquement : pas les rediffusions ni les clips.
 • Aucune donnée collectée, aucun compte.
-• Quand Twitch impose la publicité à votre adresse IP sur une chaîne, Ronflux demande la playlist du live à son relais (ronflux-relais.feitanx.com), puis à des proxys publics (luminous.dev, cdn-perfprod.com) : ils reçoivent le nom de la chaîne et voient votre adresse IP, rien d'autre. La vidéo vient toujours de Twitch.
+• Quand une publicité touche toutes les sessions d'une chaîne, Ronflux affiche la rediffusion que Twitch enregistre pendant le live. Si la chaîne n'en a pas, il demande la playlist du live à des proxys publics (luminous.dev, cdn-perfprod.com) : ils reçoivent le nom de la chaîne et voient votre adresse IP, rien d'autre. La vidéo vient toujours de Twitch.
 • Quelques domaines de bannières et de mesure publicitaire sont aussi bloqués, seulement sur twitch.tv.
 
 Pendant une publicité, la qualité peut baisser si le flux de secours ne propose pas la qualité d'origine, et le lecteur se recharge brièvement à la fin.
@@ -89,8 +89,8 @@ Tout le code de l'extension est dans le paquet. Le script de contenu exécute le
 ```
 
 **Utilisation des données** : cocher « Historique Web ». Ronflux ne stocke rien et n'a ni
-compte ni statistiques, mais quand Twitch impose la pub à l'IP de l'utilisateur sur une chaîne,
-il envoie le nom de cette chaîne au relais de Ronflux, puis à des proxys publics
+compte ni statistiques, mais quand une pub touche toutes les sessions d'une chaîne sans
+rediffusion en cours, il envoie le nom de cette chaîne à des proxys publics
 (`playlistProxies`), qui voient aussi l'adresse IP.
 
 Cocher les trois attestations :

@@ -42,13 +42,16 @@ domaine classique. Le script agit donc au niveau du lecteur :
 3. À la fin de la pub, le flux d'origine reprend, renuméroté comme le flux de secours. Après un
    mid-roll, le lecteur est aussi rechargé pour se resynchroniser ; jamais après un pre-roll, car le
    rechargement en ferait servir un autre.
-   Twitch décide la pub à la création de la session de lecture, d'après l'adresse IP qui
-   appelle usher, et l'impose parfois à une IP sur une chaîne pendant plusieurs minutes : tous
-   les types de lecteur la reçoivent alors. Dès que deux types anonymes ont la pub, le script
-   cesse d'en essayer d'autres et demande la playlist maîtresse à un serveur qui crée la session
-   depuis sa propre IP : d'abord le relais de Ronflux (`relais/`, sur Cloudflare), puis des
-   proxys publics de même API (`playlistProxies`). Seule cette playlist de quelques kilo-octets
-   passe par eux ; la vidéo vient toujours de Twitch.
+   Pendant un mid-roll, et pendant les périodes où Twitch donne un pre-roll à chaque nouveau
+   spectateur d'une chaîne, toutes les sessions de la chaîne ont la pub, quels que soient le
+   type de lecteur et l'adresse IP. Dès que deux types anonymes ont la pub, le script cesse d'en
+   essayer d'autres et passe à la rediffusion que Twitch enregistre pendant le live
+   (`vodFallback`) : elle n'a pas de pub et n'a que quelques secondes de retard. Ses trois
+   derniers segments (10 s chacun) sont servis au lecteur comme la suite du live, avec une
+   discontinuité à chaque changement de source. Sans rediffusion en cours (chaîne qui ne les
+   garde pas, ou réservée aux abonnés), le script demande la playlist maîtresse à des proxys
+   publics (`playlistProxies`), qui créent la session depuis leur propre IP. Seule cette playlist
+   de quelques kilo-octets passe par eux ; la vidéo vient toujours de Twitch.
 4. Si aucun flux de secours sans pub n'est trouvé, le lecteur est masqué et le son coupé le temps
    de la pub, et une nouvelle recherche est lancée toutes les 10 s (configurable).
 
@@ -352,8 +355,9 @@ Tout se règle dans l'objet `CONFIG` en tête de `src/ronflux.user.js` :
 | `retryIntervalMs` | `10000` | Délai avant de rechercher à nouveau un flux de secours après un échec |
 | `backupPlayerTypes` | liste | Types de lecteur essayés dans l'ordre pour obtenir un flux sans pub |
 | `forceMainPlayerType` | `'highlighter'` | Type de lecteur demandé pour le flux principal à la place de `site` (moins de pre-rolls) ; `null` pour désactiver |
-| `playlistProxies` | relais, puis proxys publics | Serveurs (API TTV.LOL) qui demandent la playlist maîtresse depuis leur IP quand Twitch impose la pub à celle de l'utilisateur ; `[]` pour ne jamais les utiliser |
-| `proxyTimeoutMs` | `5000` | Délai maximal d'une réponse de relais ou de proxy |
+| `vodFallback` | `true` | Pendant une pub que toutes les sessions reçoivent, servir la rediffusion en cours d'enregistrement de la chaîne |
+| `playlistProxies` | proxys publics | Serveurs (API TTV.LOL) qui demandent la playlist maîtresse depuis leur IP, en dernier recours ; `[]` pour ne jamais les utiliser |
+| `proxyTimeoutMs` | `5000` | Délai maximal d'une réponse de proxy |
 
 Twitch change régulièrement quels types de lecteur reçoivent des pubs. Si les pubs reviennent,
 c'est en général `backupPlayerTypes` qu'il faut réordonner ou compléter : la console indique
@@ -447,7 +451,17 @@ Mesures faites sur twitch.tv depuis la France, sans compte :
   publics (luminous-ttv, TTV LOL PRO) recevaient eux aussi la pub sur les chaînes les plus
   suivies. Dans le navigateur, le flux principal reçoit un pre-roll environ une fois sur dix
   quel que soit son type (`site`, `highlighter`, `popout`, `embed`). D'où l'arrêt de la
-  recherche après deux types avec pub et le relais de Ronflux.
+  recherche après deux types avec pub.
+- 15 décembre 2026, suite : ce n'est pas un verrou à l'IP. Pendant ces fenêtres, un Worker
+  Cloudflare (relais essayé puis retiré), un VPS et les proxys publics recevaient tous le
+  pre-roll sur les mêmes chaînes ; laisser la pub se dérouler en arrière-plan ne débloque rien.
+  Un mid-roll arrive en même temps dans toutes les sessions de la chaîne, anciennes ou neuves,
+  quel que soit le type. La rediffusion en cours d'enregistrement (`videos(type: ARCHIVE)`,
+  statut `RECORDING`) n'a aucune pub, suit le live à 4 à 12 s, en segments de 10 s du même
+  format que le live (TS ou fMP4). Servie au lecteur à la place du live, puis suivie du live,
+  elle joue sans coupure à condition de numéroter le live à la suite immédiate de ses segments
+  et de marquer chaque changement par `#EXT-X-DISCONTINUITY` : sans ces deux points, l'image se
+  fige 10 à 15 s au retour du live.
 - Test de bout en bout : pub pre-roll détectée dans le worker du lecteur, playlist de secours
   sans pub (même qualité) renvoyée au lecteur à la place, notification affichée.
 - `usherV2` (`/api/v2/channel/hls/`) est un drapeau que Twitch active compte par compte (le
@@ -467,26 +481,14 @@ Mesures faites sur twitch.tv depuis la France, sans compte :
   `*.playlist.ttvnw.net/v1/playlist/`, noms de qualité `IVS-NAME`).
 - **1.0.0** — Version initiale.
 
-## Relais
-
-`relais/worker.js` est un Worker Cloudflare (`ronflux-relais.feitanx.com`) qui, pour
-`GET /playlist/<chaîne>.m3u8?supported_codecs=…` (chemin encodé d'un bloc, comme l'API TTV.LOL),
-demande un jeton anonyme `highlighter` et la playlist maîtresse à Twitch, puis la renvoie telle
-quelle. Il ne reçoit que le nom de la chaîne et les codecs ; Ronflux n'accepte sa réponse que si
-toutes ses adresses mènent à Twitch. Déploiement, par la connexion wrangler du compte :
-
-```powershell
-cd relais; node ..\tools\deploy\node_modules\wrangler\bin\wrangler.js deploy
-```
-
 ## Limites connues
 
 - Pendant une pub, la qualité peut baisser si le flux de secours n'offre pas la qualité d'origine
   (le script choisit la plus proche). Un court rechargement du lecteur a lieu à la fin d'un mid-roll.
 - Seuls les lives sont traités, pas les VOD ni les clips.
-- Quand Twitch impose la pub à l'IP de l'utilisateur sur une chaîne, le live ne s'affiche que si
-  le relais (ou un proxy) obtient une session sans pub ; sinon le lecteur reste masqué le temps
-  de la pub.
+- Pendant une pub que toutes les sessions reçoivent, le live affiché est la rediffusion en cours
+  d'enregistrement, avec quelques secondes de retard. Si la chaîne n'en a pas et que les proxys
+  ont aussi la pub, le lecteur reste masqué le temps de la pub.
 - Le script dépend de détails internes de Twitch (worker du lecteur, format des playlists,
   composant React du lecteur). Une refonte côté Twitch peut le casser : vérifier la console.
 - Twitch propose Turbo et les abonnements aux chaînes comme moyens officiels de ne pas voir de

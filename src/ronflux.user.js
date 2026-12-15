@@ -99,15 +99,19 @@
       { playerType: 'thunderdome', platform: 'web' },
     ],
 
-    // Dernier recours, quand Twitch impose la pub à l'adresse IP de l'utilisateur sur la chaîne
-    // (voir LOCK_AFTER) : serveurs qui demandent la playlist maîtresse à Twitch depuis leur propre
-    // IP. D'abord le relais de Ronflux (relais/worker.js, sur Cloudflare), puis des proxys publics
-    // de même API (TTV.LOL : luminous-ttv, TTV LOL PRO), dont les IP partagées reçoivent aussi la
-    // pub sur les chaînes les plus suivies (constaté 2026-12-15). Le serveur reçoit le nom de la
-    // chaîne et voit l'adresse IP, rien d'autre (ni cookie, ni en-tête, ni référent) ; sa réponse
-    // n'est acceptée que si elle ne mène qu'à Twitch, d'où vient toujours la vidéo. Essayés dans
-    // l'ordre ; [] pour ne jamais les utiliser.
-    playlistProxies: ['https://ronflux-relais.feitanx.com', 'https://eu.luminous.dev', 'https://eu2.luminous.dev', 'https://lb-as.cdn-perfprod.com'],
+    // Quand toutes les sessions de la chaîne ont la pub (voir LOCK_AFTER) : la rediffusion que
+    // Twitch enregistre pendant le live. Elle n'a pas de pub et suit le live à une dizaine de
+    // secondes (constaté 2026-12-15) ; ses derniers segments forment le flux de secours. Sans
+    // rediffusion (chaîne qui ne les garde pas), les proxys ci-dessous. false pour désactiver.
+    vodFallback: true,
+
+    // Dernier recours : proxys publics qui demandent la playlist maîtresse à Twitch depuis leur
+    // propre IP et leur pays (API TTV.LOL : luminous-ttv, TTV LOL PRO). Ils reçoivent aussi la
+    // pub sur les grandes chaînes pendant une pause publicitaire (constaté 2026-12-15). Le proxy
+    // reçoit le nom de la chaîne et voit l'adresse IP, rien d'autre (ni cookie, ni en-tête, ni
+    // référent) ; sa réponse n'est acceptée que si elle ne mène qu'à Twitch, d'où vient toujours
+    // la vidéo. Essayés dans l'ordre ; [] pour ne jamais les utiliser.
+    playlistProxies: ['https://eu.luminous.dev', 'https://eu2.luminous.dev', 'https://lb-as.cdn-perfprod.com'],
 
     // Délai maximal d'une réponse de proxy, au-delà duquel on passe au suivant.
     proxyTimeoutMs: 5000,
@@ -144,6 +148,10 @@
       lastGoodType: new Map(), // chaîne -> dernier candidat sans pub ({ type, session })
       warnedNoMaster: false,   // avertissement « pub sans playlist maîtresse » déjà émis
       servedBackup: false,     // le lecteur a reçu un flux de secours depuis la playlist maîtresse
+      lastSeq: -1,             // numéro du dernier segment donné au lecteur
+      lastSource: null,        // 'live' (sessions Twitch) ou 'vod' : origine des derniers segments
+      discAt: [],              // numéros des segments qui suivent un changement d'origine
+      liveOffset: 0,           // décalage des numéros du live depuis un retour de la rediffusion
     };
 
     const log = (...a) => { if (cfg.debug) console.log(TAG, ...a); };
@@ -228,12 +236,17 @@
 
     // withSession : avec l'en-tête Authorization de l'utilisateur connecté. Sans lui, la demande
     // est celle d'un visiteur anonyme (mêmes Client-ID, Device-Id…).
-    async function getAccessToken(channel, type, withSession) {
+    function gqlHeaders(withSession) {
       const headers = Object.assign(
         { 'Client-ID': cfg.clientId, 'Content-Type': 'text/plain;charset=UTF-8' },
         state.headers
       );
       if (!withSession) for (const k of Object.keys(headers)) if (isAuthHeader(k)) delete headers[k];
+      return headers;
+    }
+
+    async function getAccessToken(channel, type, withSession, vodId) {
+      const headers = gqlHeaders(withSession);
       const body = JSON.stringify({
         operationName: 'PlaybackAccessToken_Template',
         query:
@@ -241,10 +254,10 @@
           '  streamPlaybackAccessToken(channelName: $login, params: {platform: $platform, playerBackend: "mediaplayer", playerType: $playerType}) @include(if: $isLive) {    value    signature    __typename  }' +
           '  videoPlaybackAccessToken(id: $vodID, params: {platform: $platform, playerBackend: "mediaplayer", playerType: $playerType}) @include(if: $isVod) {    value    signature    __typename  }}',
         variables: {
-          isLive: true,
-          login: channel,
-          isVod: false,
-          vodID: '',
+          isLive: !vodId,
+          login: vodId ? '' : channel,
+          isVod: !!vodId,
+          vodID: vodId || '',
           playerType: type.playerType,
           platform: type.platform,
         },
@@ -252,7 +265,7 @@
       const resp = await realFetch('https://gql.twitch.tv/gql', { method: 'POST', headers, body });
       if (!resp.ok) throw new Error('GQL HTTP ' + resp.status);
       const json = await resp.json();
-      const tok = json && json.data && json.data.streamPlaybackAccessToken;
+      const tok = json && json.data && (vodId ? json.data.videoPlaybackAccessToken : json.data.streamPlaybackAccessToken);
       if (!tok || !tok.value || !tok.signature) {
         throw new Error('GQL sans jeton : ' + JSON.stringify((json && json.errors) || json).slice(0, 200));
       }
@@ -338,13 +351,17 @@
       return Promise.race([req, timeout]).finally(() => clearTimeout(timer));
     }
 
+    // Codecs demandés par le lecteur à usher, à reprendre pour tout autre flux.
+    function usherCodecs() {
+      let codecs = null;
+      try { codecs = new URL(state.usherUrl).searchParams.get('supported_codecs'); } catch (e) { /* ignoré */ }
+      return codecs && /^[a-z0-9.,]{1,40}$/i.test(codecs) ? codecs : 'h264';
+    }
+
     async function tryProxy(channel, candidate, want) {
       // Nom de chaîne Twitch : lettres, chiffres et « _ ». Rien d'autre ne part vers le proxy.
       if (!/^[a-z0-9_]{1,25}$/.test(channel)) throw new Error('nom de chaîne inattendu');
-      let codecs = null;
-      try { codecs = new URL(state.usherUrl).searchParams.get('supported_codecs'); } catch (e) { /* ignoré */ }
-      if (!codecs || !/^[a-z0-9.,]{1,40}$/i.test(codecs)) codecs = 'h264';
-      const query = 'platform=web&allow_source=true&allow_audio_only=true&fast_bread=true&supported_codecs=' + codecs;
+      const query = 'platform=web&allow_source=true&allow_audio_only=true&fast_bread=true&supported_codecs=' + usherCodecs();
       // API TTV.LOL : /playlist/<chaîne>.m3u8?<paramètres usher>, encodé d'un bloc.
       const url = candidate.proxy + '/playlist/' + encodeURIComponent(channel + '.m3u8?' + query);
       const master = await proxyText(url);
@@ -364,15 +381,96 @@
       return { type, quality: q, text, hasAd: AD_RE.test(text) };
     }
 
+    // --- Rediffusion en cours d'enregistrement (cfg.vodFallback) -----------------
+    // Pendant une pause publicitaire, toutes les sessions de la chaîne reçoivent la pub, quels que
+    // soient le type de lecteur, leur âge et l'adresse IP (constaté 2026-12-15 : mid-rolls
+    // simultanés dans 24 sessions suivies ; pre-roll à tout nouveau spectateur des grandes chaînes
+    // par périodes, depuis le PC, un VPS, Cloudflare et les proxys). La rediffusion, elle, n'a pas
+    // de pub : le lecteur reçoit ses derniers segments comme s'ils étaient le live.
+
+    const VOD_WINDOW = 3; // segments de rediffusion (10 s chacun) donnés au lecteur
+
+    async function recordingVodId(channel) {
+      const resp = await realFetch('https://gql.twitch.tv/gql', {
+        method: 'POST',
+        headers: gqlHeaders(false),
+        body: JSON.stringify({
+          query: 'query($login: String!) { user(login: $login) { videos(first: 1, type: ARCHIVE, sort: TIME) { edges { node { id status } } } } }',
+          variables: { login: channel },
+        }),
+      });
+      if (!resp.ok) throw new Error('GQL HTTP ' + resp.status);
+      const json = await resp.json();
+      const user = json && json.data && json.data.user;
+      const edge = user && user.videos && user.videos.edges && user.videos.edges[0];
+      const node = edge && edge.node;
+      return node && node.status === 'RECORDING' && /^\d+$/.test(String(node.id)) ? String(node.id) : null;
+    }
+
+    // Playlist média de la rediffusion réécrite en live : ses VOD_WINDOW derniers segments, en
+    // adresses absolues, numérotés à la suite de ce que le lecteur a déjà reçu (un numéro plus
+    // petit serait pris pour un segment déjà lu). Après la pub, le flux d'origine repart avec les
+    // numéros du live (toLiveSequence), plus grands : le lecteur avance sans rien relire.
+    async function vodText(ad, url) {
+      const resp = await realFetch(url);
+      if (!resp.ok) throw new Error('rediffusion HTTP ' + resp.status);
+      const text = await resp.text();
+      if (!/^#EXTM3U/.test(text)) throw new Error('rediffusion illisible');
+      if (AD_RE.test(text)) return { text, hasAd: true };
+      const seqMatch = text.match(/^#EXT-X-MEDIA-SEQUENCE:(\d+)\s*$/m);
+      const start = seqMatch ? parseInt(seqMatch[1], 10) : 0;
+      let map = null;
+      let dur = null;
+      const segs = [];
+      for (const raw of text.split('\n')) {
+        const line = raw.trim();
+        if (!line) continue;
+        if (line.startsWith('#EXT-X-MAP:')) {
+          const a = parseAttrs(line.slice(11));
+          if (a.URI) map = new URL(a.URI, url).href;
+          continue;
+        }
+        if (line.startsWith('#EXTINF:')) { dur = parseFloat(line.slice(8)) || 10; continue; }
+        if (line.startsWith('#')) continue;
+        if (dur != null) { segs.push({ dur, url: new URL(line, url).href, index: start + segs.length }); dur = null; }
+      }
+      if (!segs.length) throw new Error('rediffusion vide');
+      const tail = segs.slice(-VOD_WINDOW);
+      if (ad.vodOffset == null) ad.vodOffset = state.lastSeq + 1 - tail[0].index;
+      const target = Math.ceil(Math.max.apply(null, tail.map((x) => x.dur)));
+      const out = ['#EXTM3U', '#EXT-X-VERSION:' + (map ? 6 : 3), '#EXT-X-TARGETDURATION:' + target,
+        '#EXT-X-MEDIA-SEQUENCE:' + (tail[0].index + ad.vodOffset)];
+      if (map) out.push('#EXT-X-MAP:URI="' + map + '"');
+      for (const x of tail) out.push('#EXTINF:' + x.dur.toFixed(3) + ',live', x.url);
+      return { text: out.join('\n') + '\n', hasAd: false };
+    }
+
+    async function tryVod(ad, candidate, want) {
+      const id = await recordingVodId(ad.channel);
+      if (!id) throw new Error("pas de rediffusion en cours d'enregistrement");
+      const tok = await getAccessToken(ad.channel, candidate.type, false, id);
+      const u = new URL('https://usher.ttvnw.net/vod/' + id + '.m3u8');
+      u.searchParams.set('allow_source', 'true');
+      u.searchParams.set('supported_codecs', usherCodecs());
+      u.searchParams.set('p', String(Math.floor(Math.random() * 1e7)));
+      u.searchParams.set('sig', tok.signature);
+      u.searchParams.set('token', tok.value);
+      const mResp = await realFetch(u.toString());
+      if (!mResp.ok) throw new Error('usher rediffusion HTTP ' + mResp.status);
+      const q = pickQuality(parseMaster(await mResp.text()), want);
+      if (!q) throw new Error('aucune qualité dans la rediffusion');
+      const res = await vodText(ad, q.url);
+      return { type: candidate.type, quality: q, text: res.text, hasAd: res.hasAd };
+    }
+
     function candidateKey(c) { return c.type.playerType + '/' + c.type.platform + (c.session ? ' (session)' : ''); }
 
     // Flux anonymes de Twitch qui ont reçu la pub au-delà desquels la chaîne est tenue pour
-    // verrouillée. Twitch décide la pub à la création de la session, d'après l'adresse IP qui
-    // appelle usher : quand il impose la pub à une IP sur une chaîne, toute session créée depuis
-    // cette IP la reçoit, quel que soit le type de lecteur, le jeton (même demandé ailleurs) ou la
-    // session de l'utilisateur, pendant plusieurs minutes (constaté 2026-12-15 : 17 min). Les
-    // types suivants ne feraient que servir d'autres pubs : seuls les proxys, qui créent la
-    // session depuis leur propre IP, peuvent encore donner le live.
+    // verrouillée. Pendant un mid-roll, et pendant les fenêtres (environ 17 min) où Twitch donne
+    // un pre-roll à chaque nouvelle session d'une chaîne, toute session la reçoit, quels que
+    // soient le type de lecteur, la session de l'utilisateur et l'adresse IP (constaté
+    // 2026-12-15, depuis un VPS et Cloudflare aussi). Les types suivants ne feraient que servir
+    // d'autres pubs : restent la rediffusion en cours d'enregistrement, puis les proxys.
     const LOCK_AFTER = 2;
 
     // Candidats : chaque type de lecteur sans la session de l'utilisateur, puis avec. Connecté,
@@ -386,6 +484,7 @@
       if (last) add(last);
       for (const type of cfg.backupPlayerTypes) add({ type, session: false });
       if (hasSession()) for (const type of cfg.backupPlayerTypes) add({ type, session: true });
+      if (cfg.vodFallback) add({ type: { playerType: 'vod', platform: 'web' }, vod: true, session: false });
       // Proxys en tout dernier : seulement quand Twitch sert la pub à tous les types de lecteur.
       // Un proxy qui a servi sur cette chaîne revient en tête (lastGoodType) : il connaît déjà la
       // chaîne, et les types de lecteur viennent d'échouer sur elle.
@@ -399,15 +498,15 @@
       for (const candidate of candidates) {
         const key = candidateKey(candidate);
         if (ad.tried.has(key)) continue;
-        if (!candidate.proxy && twitchAds >= LOCK_AFTER) continue;
+        if (!candidate.proxy && !candidate.vod && twitchAds >= LOCK_AFTER) continue;
         ad.tried.add(key);
         try {
-          const res = candidate.proxy
-            ? await tryProxy(ad.channel, candidate, want)
+          const res = candidate.proxy ? await tryProxy(ad.channel, candidate, want)
+            : candidate.vod ? await tryVod(ad, candidate, want)
             : await tryType(ad.channel, candidate, want);
           if (res.hasAd) {
             log('flux', key, ': contient aussi une pub');
-            if (!candidate.proxy && !candidate.session && ++twitchAds === LOCK_AFTER && !ad.lockNoted) {
+            if (!candidate.proxy && !candidate.vod && !candidate.session && ++twitchAds === LOCK_AFTER && !ad.lockNoted) {
               ad.lockNoted = true;
               info('pub imposée sur', ad.channel, 'à cette adresse IP : types de lecteur suivants ignorés');
             }
@@ -415,7 +514,7 @@
           }
           info('pub ' + (ad.isMidroll ? 'mid-roll' : 'pre-roll') + ' bloquée → flux de secours', key, '(' + res.quality.name + ')');
           state.lastGoodType.set(ad.channel, candidate);
-          ad.backup = { type: res.type, quality: res.quality };
+          ad.backup = { type: res.type, quality: res.quality, vod: !!candidate.vod };
           return res.text;
         } catch (e) {
           log('flux', key, ': échec,', e && e.message);
@@ -445,6 +544,15 @@
     }
 
     async function searchBackup(ad, want) {
+      if (ad.backup && ad.backup.vod) {
+        try {
+          const res = await vodText(ad, ad.backup.quality.url);
+          if (!res.hasAd) return res.text;
+        } catch (e) {
+          log('erreur rediffusion :', e && e.message);
+        }
+        ad.backup = null;
+      }
       if (ad.backup) {
         try {
           const r = await realFetch(ad.backup.quality.url);
@@ -522,6 +630,10 @@
         state.channel = channel;
         state.usherUrl = url;
         state.servedBackup = false;
+        state.lastSeq = -1;
+        state.lastSource = null;
+        state.discAt = [];
+        state.liveOffset = 0;
         state.qualities = parseMaster(text);
         state.byUrl = new Map(state.qualities.map((q) => [q.url, q]));
         log('playlist maîtresse', channel, state.qualities.map((q) => q.name));
@@ -538,7 +650,7 @@
 
       if (!AD_RE.test(text)) {
         endAd(false);
-        return wrap(state.servedBackup ? toLiveSequence(text) : text);
+        return wrap(noteSeq(state.servedBackup ? toLiveSequence(text) : text, 'live'));
       }
       if (!state.channel || !state.usherUrl) {
         // Ne jamais laisser passer une pub en silence : sans playlist maîtresse connue, on ne peut
@@ -567,7 +679,56 @@
       }
       const backup = await getBackupPlaylist(state.ad, quality);
       if (backup != null) state.servedBackup = true;
-      return wrap(backup != null ? backup : text);
+      const source = backup != null && state.ad.backup && state.ad.backup.vod ? 'vod' : 'live';
+      return wrap(noteSeq(backup != null ? backup : text, source));
+    }
+
+    // Retient le numéro du dernier segment donné au lecteur, et marque d'un
+    // #EXT-X-DISCONTINUITY le premier segment qui suit un passage entre la rediffusion et le
+    // live : leurs horodatages ne se suivent pas, et sans la balise le lecteur se fige une
+    // dizaine de secondes après le changement (constaté 2026-12-15). La balise reste sur ce
+    // segment tant qu'il est dans la playlist ; EXT-X-DISCONTINUITY-SEQUENCE compte celles qui en
+    // sont sorties.
+    //
+    // Au retour de la rediffusion, le live est numéroté à la suite immédiate de ses segments
+    // (liveOffset, gardé jusqu'à la prochaine playlist maîtresse) : sans cela, le lecteur voit
+    // un trou de plusieurs centaines de segments et reste figé une quinzaine de secondes.
+    function noteSeq(text, source) {
+      const m = text.match(/^#EXT-X-MEDIA-SEQUENCE:(\d+)\s*$/m);
+      if (!m) return text;
+      const count = (text.match(/^#EXTINF:/gm) || []).length;
+      if (!count) return text;
+      if (source === 'live') {
+        const raw = parseInt(m[1], 10);
+        if (state.lastSource === 'vod') state.liveOffset = state.lastSeq + 1 - raw;
+        if (state.liveOffset) text = text.replace(/^#EXT-X-MEDIA-SEQUENCE:\d+\s*$/m, '#EXT-X-MEDIA-SEQUENCE:' + (raw + state.liveOffset));
+      }
+      const first = parseInt(text.match(/^#EXT-X-MEDIA-SEQUENCE:(\d+)\s*$/m)[1], 10);
+      const last = first + count - 1;
+      if (state.lastSource && source !== state.lastSource && last > state.lastSeq) {
+        state.discAt.push(Math.max(first, state.lastSeq + 1));
+        if (state.discAt.length > 20) state.discAt.shift();
+      }
+      state.lastSource = source;
+      state.lastSeq = Math.max(state.lastSeq, last);
+      if (!state.discAt.length) return text;
+      const before = state.discAt.filter((n) => n < first).length;
+      // La balise précède toutes celles du segment (#EXT-X-MAP, date…) : un nouveau
+      // #EXT-X-MAP ne vaut qu'après elle.
+      const out = [];
+      let seq = first;
+      let segStart = null;
+      for (const line of text.split('\n')) {
+        if (segStart === null && /^#EXT(INF:|-X-MAP:|-X-PROGRAM-DATE-TIME:|-X-DATERANGE:)/.test(line)) segStart = out.length;
+        if (line.startsWith('#EXTINF:')) {
+          if (state.discAt.indexOf(seq) !== -1) out.splice(segStart, 0, '#EXT-X-DISCONTINUITY');
+          seq++;
+        }
+        out.push(line);
+        if (line.startsWith('#EXT-X-MEDIA-SEQUENCE:')) out.push('#EXT-X-DISCONTINUITY-SEQUENCE:' + before);
+        if (line && !line.startsWith('#')) segStart = null;
+      }
+      return out.join('\n');
     }
 
     // Une session qui reçoit un pre-roll numérote ses segments à partir de 0, quand le flux de
@@ -717,6 +878,7 @@
       clientId: CONFIG.clientId,
       backupPlayerTypes: CONFIG.backupPlayerTypes,
       playlistProxies: CONFIG.playlistProxies,
+      vodFallback: CONFIG.vodFallback,
       proxyTimeoutMs: CONFIG.proxyTimeoutMs,
       retryIntervalMs: CONFIG.retryIntervalMs,
       headers: capturedHeaders,

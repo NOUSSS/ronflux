@@ -88,7 +88,7 @@ test('visiteur anonyme : pas de seconde série de jetons « avec session »', as
   assert.match(env.overlay(), /Pub masquée/);
 });
 
-// Tous les types de lecteur reçoivent la pub, sauf par un relais ou proxy, qui crée la session
+// Tous les types de lecteur reçoivent la pub, sauf par un proxy, qui crée la session
 // depuis sa propre IP (constaté 2026-12-15).
 const ADS_EXCEPT_PROXY = (channel, type) => (type.startsWith('proxy/') ? false : 'preroll');
 
@@ -97,7 +97,7 @@ test('pub sur tous les types de lecteur : proxy en dernier recours, sans rien qu
   const player = env.startPlayer();
   await player.loadChannel('chan1', { v2: true });
   env.net.adFor = ADS_EXCEPT_PROXY;
-  assert.deepEqual(await player.poll(), LIVE('chan1', 'proxy/ronflux-relais.feitanx.com'));
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'proxy/eu.luminous.dev'));
   env.clock.runFrames();
   assert.equal(env.toast(), 'Pub bloquée');
   assert.equal(env.overlay(), null);
@@ -122,7 +122,7 @@ test('pub sur tous les types de lecteur : proxy en dernier recours, sans rien qu
 
   // Suite de la pub : la playlist média vient directement de Twitch, sans nouvel appel au proxy.
   env.clock.advance(2000);
-  assert.deepEqual(await player.poll(), LIVE('chan1', 'proxy/ronflux-relais.feitanx.com'));
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'proxy/eu.luminous.dev'));
   assert.equal(env.net.count('proxy'), 1);
   assert.deepEqual(env.warnings(), []);
 });
@@ -141,12 +141,11 @@ test('réponse de proxy menant hors de Twitch : refusée, proxy suivant', async 
   const player = env.startPlayer();
   await player.loadChannel('chan1');
   env.net.adFor = ADS_EXCEPT_PROXY;
-  env.net.proxies['ronflux-relais.feitanx.com'] = () => ({ status: 502 });
   env.net.proxies['eu.luminous.dev'] = () => '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1,RESOLUTION=1920x1080,IVS-NAME="1080p60"\nhttps://video.exemple.test/live.m3u8\n';
   env.net.proxies['eu2.luminous.dev'] = () => '#EXTM3U\n#EXT-X-MEDIA:TYPE=VIDEO,URI="http://use1.playlist.ttvnw.net/x.m3u8"\n';
   assert.deepEqual(await player.poll(), LIVE('chan1', 'proxy/lb-as.cdn-perfprod.com'));
   assert.ok(env.net.log.every((r) => !String(r.url || '').includes('exemple.test')));
-  assert.deepEqual(env.net.log.filter((r) => r.kind === 'proxy').map((r) => r.host), ['ronflux-relais.feitanx.com', 'eu.luminous.dev', 'eu2.luminous.dev', 'lb-as.cdn-perfprod.com']);
+  assert.deepEqual(env.net.log.filter((r) => r.kind === 'proxy').map((r) => r.host), ['eu.luminous.dev', 'eu2.luminous.dev', 'lb-as.cdn-perfprod.com']);
 });
 
 test('proxy muet ou en erreur : proxy suivant, puis masque si aucun ne répond', async () => {
@@ -154,7 +153,6 @@ test('proxy muet ou en erreur : proxy suivant, puis masque si aucun ne répond',
   const player = env.startPlayer();
   await player.loadChannel('chan1');
   env.net.adFor = ADS_EXCEPT_PROXY;
-  env.net.proxies['ronflux-relais.feitanx.com'] = () => ({ status: 503 });
   env.net.proxies['eu.luminous.dev'] = () => 'muet';
   env.net.proxies['eu2.luminous.dev'] = () => ({ status: 502 });
   const first = player.poll();
@@ -166,7 +164,7 @@ test('proxy muet ou en erreur : proxy suivant, puis masque si aucun ne répond',
   env.net.adFor = () => false;
   await player.poll();
   env.net.adFor = ADS_EXCEPT_PROXY;
-  for (const host of ['ronflux-relais.feitanx.com', 'eu.luminous.dev', 'eu2.luminous.dev', 'lb-as.cdn-perfprod.com']) env.net.proxies[host] = () => ({ status: 503 });
+  for (const host of ['eu.luminous.dev', 'eu2.luminous.dev', 'lb-as.cdn-perfprod.com']) env.net.proxies[host] = () => ({ status: 503 });
   assert.deepEqual(await player.poll(), AD);
   env.clock.runFrames();
   assert.match(env.overlay(), /Pub masquée/);
@@ -177,12 +175,12 @@ test('proxy qui a servi sur une chaîne : essayé en premier à la pub suivante'
   const player = env.startPlayer();
   await player.loadChannel('chan1');
   env.net.adFor = ADS_EXCEPT_PROXY;
-  assert.deepEqual(await player.poll(), LIVE('chan1', 'proxy/ronflux-relais.feitanx.com'));
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'proxy/eu.luminous.dev'));
   env.net.adFor = () => false;
   await player.poll();
   const before = env.net.log.length;
   env.net.adFor = ADS_EXCEPT_PROXY;
-  assert.deepEqual(await player.poll(), LIVE('chan1', 'proxy/ronflux-relais.feitanx.com'));
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'proxy/eu.luminous.dev'));
   assert.equal(env.net.log.slice(before).filter((r) => r.kind === 'gql').length, 0);
 });
 
@@ -194,6 +192,104 @@ test('playlistProxies vide : aucun appel à un proxy', async () => {
   env.net.adFor = ADS_EXCEPT_PROXY;
   assert.deepEqual(await player.poll(), AD);
   assert.equal(env.net.count('proxy'), 0);
+});
+
+// Pause publicitaire : toutes les sessions de la chaîne ont la pub (constaté 2026-12-15), la
+// rediffusion en cours d'enregistrement non.
+const ADS_EVERYWHERE = () => 'midroll';
+const mediaSeq = (text) => +text.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/)[1];
+const segmentCount = (text) => (text.match(/^#EXTINF:/gm) || []).length;
+
+test('pub dans toutes les sessions : rediffusion en cours d’enregistrement, sans proxy', async () => {
+  const env = createEnv();
+  const player = env.startPlayer();
+  await player.loadChannel('chan1');
+  const live = await player.poll();
+  assert.deepEqual(live, LIVE('chan1', 'main'));
+  const lastLive = mediaSeq(player.lastText) + segmentCount(player.lastText) - 1;
+
+  const vod = { id: '1234', length: 50 };
+  env.net.vodFor = (channel) => (channel === 'chan1' ? vod : null);
+  env.net.adFor = ADS_EVERYWHERE;
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'vod'));
+  env.clock.runFrames();
+  assert.equal(env.toast(), 'Pub bloquée');
+  assert.equal(env.overlay(), null);
+  assert.equal(env.net.count('proxy'), 0);
+  assert.deepEqual(env.net.log.filter((r) => r.kind === 'gql').map((r) => r.type), ['highlighter/web', 'popout/web']);
+
+  // Les derniers segments, en adresses absolues, numérotés après ceux que le lecteur a lus.
+  const first = player.lastText;
+  assert.equal(segmentCount(first), 3);
+  assert.match(first, /^https:\/\/vod\.cloudfront\.test\/chan1_1234\/1080p60\/49\.ts$/m);
+  assert.equal(mediaSeq(first), lastLive + 1);
+  // Horodatages différents du live : discontinuité avant le premier segment de la rediffusion.
+  assert.match(first, /#EXT-X-DISCONTINUITY-SEQUENCE:0\n[\s\S]*#EXT-X-DISCONTINUITY\n#EXTINF/);
+
+  // La rediffusion avance : un segment de plus, numéro suivant, sans nouvelle recherche.
+  const lookups = env.net.count('vodlookup');
+  vod.length = 51;
+  env.clock.advance(2000);
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'vod'));
+  assert.equal(mediaSeq(player.lastText), mediaSeq(first) + 1);
+  assert.match(player.lastText, /\/50\.ts$/m);
+  assert.equal(env.net.count('vodlookup'), lookups);
+
+  // Fin de la pub, une minute plus tard : le flux d'origine reprend, numéroté à la suite
+  // immédiate de la rediffusion.
+  env.net.adFor = () => false;
+  env.net.sequenceFor = () => ({ media: 530, live: 530 });
+  env.clock.advance(2000);
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'main'));
+  assert.equal(mediaSeq(player.lastText), mediaSeq(first) + 1 + 3);
+  assert.equal((player.lastText.match(/^#EXT-X-DISCONTINUITY$/gm) || []).length, 1);
+  assert.match(player.lastText, /#EXT-X-DISCONTINUITY-SEQUENCE:1/);
+  assert.deepEqual(env.warnings(), []);
+});
+
+test('pre-roll au lancement, toutes les sessions avec pub : rediffusion dès la première playlist', async () => {
+  const env = createEnv();
+  env.net.vodFor = () => ({ id: '77', length: 8 });
+  env.net.adFor = () => 'preroll';
+  env.net.sequenceFor = () => ({ media: 0, live: 900 });
+  const player = env.startPlayer();
+  await player.loadChannel('chan1');
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'vod'));
+  assert.equal(mediaSeq(player.lastText), 0);
+  env.net.adFor = () => false;
+  env.clock.advance(2000);
+  // Le live suit immédiatement le dernier segment de la rediffusion (0, 1, 2), puis avance.
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'main'));
+  assert.equal(mediaSeq(player.lastText), 3);
+  env.net.sequenceFor = () => ({ media: 5, live: 905 });
+  env.clock.advance(2000);
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'main'));
+  assert.equal(mediaSeq(player.lastText), 8);
+});
+
+test('sans rediffusion : proxys, puis masque', async () => {
+  const env = createEnv();
+  const player = env.startPlayer();
+  await player.loadChannel('chan1');
+  env.net.adFor = ADS_EVERYWHERE;
+  for (const host of ['eu.luminous.dev', 'eu2.luminous.dev', 'lb-as.cdn-perfprod.com']) env.net.proxies[host] = () => ({ status: 503 });
+  assert.deepEqual(await player.poll(), AD);
+  assert.equal(env.net.count('vodlookup'), 1);
+  assert.equal(env.net.count('proxy'), 3);
+  env.clock.runFrames();
+  assert.match(env.overlay(), /Pub masquée/);
+});
+
+test('vodFallback à false : aucune recherche de rediffusion', async () => {
+  const env = createEnv();
+  env.window.__ronflux.config.vodFallback = false;
+  env.window.__ronflux.config.playlistProxies = [];
+  env.net.vodFor = () => ({ id: '1', length: 5 });
+  const player = env.startPlayer();
+  await player.loadChannel('chan1');
+  env.net.adFor = ADS_EVERYWHERE;
+  assert.deepEqual(await player.poll(), AD);
+  assert.equal(env.net.count('vodlookup'), 0);
 });
 
 const mediaSequence = (text) => +text.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/)[1];

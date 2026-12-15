@@ -71,7 +71,7 @@ essayé apparaît avec « contient aussi une pub » ou « échec, <raison> ».
 | Symptôme | Où regarder dans `src/ronflux.user.js` |
 |---|---|
 | Masquée partout, un type `ok` en sonde réseau | ordre de `backupPlayerTypes`, `forceMainPlayerType` |
-| Masquée partout, aucun type `ok` | Twitch impose la pub à l'IP sur la chaîne (~17 min, tous types et Client-ID) : rien à faire côté types. Vérifier le relais (`curl https://ronflux-relais.feitanx.com/playlist/<chaîne>.m3u8`, puis la playlist média de la réponse) et `playlistProxies` |
+| Masquée partout, aucun type `ok` | Pub dans toutes les sessions de la chaîne (mid-roll, ou fenêtre de pre-roll d'environ 17 min) : rien à faire côté types. Vérifier `recordingVodId` (rediffusion au statut `RECORDING` ?), `tryVod`, puis `playlistProxies` |
 | `PUB VUE sans détection` | `AD_RE`, `MIDROLL_RE` : lire une playlist média à la main |
 | Worker non enveloppé, hook absent | enveloppe de `window.Worker`, `fetchSync` |
 | « playlist maîtresse non reconnue » | `isMasterPlaylistUrl`, `onMaster` (forme de l'URL usher) |

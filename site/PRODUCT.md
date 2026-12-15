@@ -30,7 +30,7 @@ Réussite : le visiteur installe la bonne version pour son navigateur en moins d
 
 Les pubs Twitch ne viennent pas d'un domaine publicitaire : elles sont dans le flux vidéo
 lui-même, ce qui rend les bloqueurs classiques inefficaces. Ronflux agit dans le lecteur et
-change de flux. Tout se passe dans le navigateur, sauf quand Twitch impose la pub à l'IP : le nom de la chaîne part alors au relais de Ronflux, puis à des proxys publics. Aucune donnée collectée.
+change de flux. Tout se passe dans le navigateur, sauf quand une pub touche toutes les sessions d'une chaîne sans rediffusion en cours : le nom de la chaîne part alors à des proxys publics. Aucune donnée collectée.
 
 ## Operating Context
 
