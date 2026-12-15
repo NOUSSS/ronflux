@@ -49,9 +49,10 @@ domaine classique. Le script agit donc au niveau du lecteur :
    (`vodFallback`) : elle n'a pas de pub et n'a que quelques secondes de retard. Pendant un
    mid-roll, elle passe avant les types de lecteur, et ses qualités sont préparées dès le
    chargement de la chaîne : le lecteur n'a que deux secondes d'avance et se figeait le temps
-   de la chercher. Ses trois
-   derniers segments (10 s chacun) sont servis au lecteur comme la suite du live, avec une
-   discontinuité à chaque changement de source. Sans rediffusion en cours (chaîne qui ne les
+   de la chercher. Ses segments (10 s chacun) sont servis au lecteur comme la suite du live,
+   avec une discontinuité à chaque changement de source : les trois derniers pour un lecteur
+   qui démarre (pre-roll), le plus récent seulement pendant un mid-roll, pour que le lecteur
+   reste près du live ; la liste s'allonge ensuite jusqu'à six. Sans rediffusion en cours (chaîne qui ne les
    garde pas, ou réservée aux abonnés), le script demande la playlist maîtresse à des proxys
    publics (`playlistProxies`), qui créent la session depuis leur propre IP. Seule cette playlist
    de quelques kilo-octets passe par eux ; la vidéo vient toujours de Twitch.

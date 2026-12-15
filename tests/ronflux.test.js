@@ -321,6 +321,26 @@ test('mid-roll : le second lecteur (picture-by-picture) ne touche ni à la numé
   assert.equal(env.dom.reloads.length, 1);
 });
 
+test('mid-rolls successifs avec un second lecteur à chaque fois : le principal reste suivi', async () => {
+  const env = createEnv();
+  for (const host of ['eu.luminous.dev', 'eu2.luminous.dev', 'lb-as.cdn-perfprod.com']) env.net.proxies[host] = () => ({ status: 503 });
+  const player = env.startPlayer();
+  await player.loadChannel('chan1');
+  await player.poll();
+  for (let i = 0; i < 8; i++) {
+    env.net.adFor = ADS_EVERYWHERE;
+    env.clock.advance(2000);
+    assert.deepEqual(await player.poll(), AD);
+    assert.match(env.overlay(), /Pub masquée/);
+    await player.loadSecondary('chan1');
+    await player.pollSecondary();
+    env.net.adFor = () => false;
+    env.clock.advance(2000);
+    assert.deepEqual(await player.poll(), LIVE('chan1', 'main'));
+    assert.equal(env.overlay(), null, 'masque retiré après le mid-roll ' + (i + 1));
+  }
+});
+
 test('retour au live après la rediffusion : seuls les derniers segments, à la suite, sans erreur', async () => {
   const env = createEnv();
   env.net.vodFor = () => ({ id: '77', length: 8 });

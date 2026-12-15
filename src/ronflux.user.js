@@ -163,6 +163,7 @@
         // de masque ni de rechargement pour le lecteur principal).
         secondary: playerTypeOf(url) === 'picture-by-picture',
         ad: null,                // pub en cours
+        usedAt: Date.now(),      // dernière playlist (maîtresse ou média) de ce lecteur
         servedBackup: false,     // le lecteur a reçu un flux de secours depuis la playlist maîtresse
         lastSeq: -1,             // numéro du dernier segment donné au lecteur
         lastSource: null,        // 'live' (sessions Twitch) ou 'vod' : origine des derniers segments
@@ -764,7 +765,16 @@
           }
         }
         state.streams.push(st);
-        if (state.streams.length > 6) state.streams.shift();
+        // Au-delà de six, le lecteur lu depuis le plus longtemps sort : jamais le principal, lu
+        // toutes les deux secondes, même après plusieurs mid-rolls sans nouvelle playlist
+        // maîtresse.
+        if (state.streams.length > 6) {
+          let idle = 0;
+          for (let i = 1; i < state.streams.length; i++) {
+            if (state.streams[i].usedAt < state.streams[idle].usedAt) idle = i;
+          }
+          state.streams.splice(idle, 1);
+        }
         log('playlist maîtresse', channel, st.qualities.map((q) => q.name), playerTypeOf(url) || '');
         keepVodFresh(channel);
       } catch (e) {
@@ -779,6 +789,7 @@
       const wrap = (t) => new Response(t, { status: resp.status, statusText: resp.statusText, headers: resp.headers });
 
       const st = streamFor(url);
+      if (st) st.usedAt = Date.now();
       if (!AD_RE.test(text)) {
         if (!st) return wrap(text);
         endAd(st, false);
