@@ -146,6 +146,7 @@
       byUrl: new Map(),        // url de playlist média -> qualité
       ad: null,                // pub en cours
       lastGoodType: new Map(), // chaîne -> dernier candidat sans pub ({ type, session })
+      vodCache: new Map(),     // chaîne -> { at, none, promise } (voir vodQualities)
       warnedNoMaster: false,   // avertissement « pub sans playlist maîtresse » déjà émis
       servedBackup: false,     // le lecteur a reçu un flux de secours depuis la playlist maîtresse
       lastSeq: -1,             // numéro du dernier segment donné au lecteur
@@ -445,19 +446,41 @@
       return { text: out.join('\n') + '\n', hasAd: false };
     }
 
+    // Qualités de la rediffusion en cours d'enregistrement de la chaîne (null sans rediffusion),
+    // préparées dès la playlist maîtresse du live (voir onMaster) : au début d'un mid-roll, le
+    // lecteur n'a que deux secondes d'avance, et trois requêtes de plus le laissaient se figer une
+    // dizaine de secondes (constaté 2026-12-15). Ses playlists média ne portent pas de jeton :
+    // gardées 20 min, ou 3 min quand il n'y a pas de rediffusion.
+    const VOD_CACHE_MS = 20 * 60 * 1000;
+    const VOD_CACHE_NONE_MS = 3 * 60 * 1000;
+
+    function vodQualities(channel) {
+      const hit = state.vodCache.get(channel);
+      if (hit && Date.now() - hit.at < (hit.none ? VOD_CACHE_NONE_MS : VOD_CACHE_MS)) return hit.promise;
+      const entry = { at: Date.now(), none: false, promise: null };
+      entry.promise = (async () => {
+        const id = await recordingVodId(channel);
+        if (!id) return null;
+        const tok = await getAccessToken(channel, { playerType: 'site', platform: 'web' }, false, id);
+        const u = new URL('https://usher.ttvnw.net/vod/' + id + '.m3u8');
+        u.searchParams.set('allow_source', 'true');
+        u.searchParams.set('supported_codecs', usherCodecs());
+        u.searchParams.set('p', String(Math.floor(Math.random() * 1e7)));
+        u.searchParams.set('sig', tok.signature);
+        u.searchParams.set('token', tok.value);
+        const mResp = await realFetch(u.toString());
+        if (!mResp.ok) return null;
+        const qualities = parseMaster(await mResp.text());
+        return qualities.length ? qualities : null;
+      })().then((q) => { if (!q) entry.none = true; return q; }, () => { entry.none = true; return null; });
+      state.vodCache.set(channel, entry);
+      return entry.promise;
+    }
+
     async function tryVod(ad, candidate, want) {
-      const id = await recordingVodId(ad.channel);
-      if (!id) throw new Error("pas de rediffusion en cours d'enregistrement");
-      const tok = await getAccessToken(ad.channel, candidate.type, false, id);
-      const u = new URL('https://usher.ttvnw.net/vod/' + id + '.m3u8');
-      u.searchParams.set('allow_source', 'true');
-      u.searchParams.set('supported_codecs', usherCodecs());
-      u.searchParams.set('p', String(Math.floor(Math.random() * 1e7)));
-      u.searchParams.set('sig', tok.signature);
-      u.searchParams.set('token', tok.value);
-      const mResp = await realFetch(u.toString());
-      if (!mResp.ok) throw new Error('usher rediffusion HTTP ' + mResp.status);
-      const q = pickQuality(parseMaster(await mResp.text()), want);
+      const qualities = await vodQualities(ad.channel);
+      if (!qualities) throw new Error("pas de rediffusion en cours d'enregistrement");
+      const q = pickQuality(qualities, want);
       if (!q) throw new Error('aucune qualité dans la rediffusion');
       // Numérotée à la suite de ce que le lecteur a déjà reçu, même quand elle est reprise après
       // un autre secours ou un masque pendant la même pub.
@@ -483,6 +506,9 @@
     async function findBackup(ad, want) {
       const candidates = [];
       const add = (c) => { if (!candidates.some((x) => candidateKey(x) === candidateKey(c))) candidates.push(c); };
+      // Mid-roll : toutes les sessions de la chaîne l'ont (constaté 2026-12-15), la rediffusion
+      // passe en premier pour ne pas laisser le lecteur à court d'images.
+      if (cfg.vodFallback && ad.isMidroll) add({ type: { playerType: 'vod', platform: 'web' }, vod: true, session: false });
       const last = state.lastGoodType.get(ad.channel);
       if (last) add(last);
       for (const type of cfg.backupPlayerTypes) add({ type, session: false });
@@ -640,6 +666,7 @@
         state.qualities = parseMaster(text);
         state.byUrl = new Map(state.qualities.map((q) => [q.url, q]));
         log('playlist maîtresse', channel, state.qualities.map((q) => q.name));
+        if (cfg.vodFallback) vodQualities(channel);
       } catch (e) {
         warn('onMaster', e);
       }

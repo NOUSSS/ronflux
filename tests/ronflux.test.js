@@ -200,23 +200,25 @@ const ADS_EVERYWHERE = () => 'midroll';
 const mediaSeq = (text) => +text.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/)[1];
 const segmentCount = (text) => (text.match(/^#EXTINF:/gm) || []).length;
 
-test('pub dans toutes les sessions : rediffusion en cours d’enregistrement, sans proxy', async () => {
+test('mid-roll : rediffusion en cours d’enregistrement préparée au chargement, servie sans autre requête', async () => {
   const env = createEnv();
+  const vod = { id: '1234', length: 50 };
+  env.net.vodFor = (channel) => (channel === 'chan1' ? vod : null);
   const player = env.startPlayer();
   await player.loadChannel('chan1');
   const live = await player.poll();
   assert.deepEqual(live, LIVE('chan1', 'main'));
   const lastLive = mediaSeq(player.lastText) + segmentCount(player.lastText) - 1;
+  assert.equal(env.net.count('vodmaster'), 1, 'rediffusion préparée dès la playlist maîtresse');
 
-  const vod = { id: '1234', length: 50 };
-  env.net.vodFor = (channel) => (channel === 'chan1' ? vod : null);
   env.net.adFor = ADS_EVERYWHERE;
+  const before = env.net.log.length;
   assert.deepEqual(await player.poll(), LIVE('chan1', 'vod'));
   env.clock.runFrames();
   assert.equal(env.toast(), 'Pub bloquée');
   assert.equal(env.overlay(), null);
-  assert.equal(env.net.count('proxy'), 0);
-  assert.deepEqual(env.net.log.filter((r) => r.kind === 'gql').map((r) => r.type), ['highlighter/web', 'popout/web']);
+  // Au début du mid-roll : la playlist du live et celle de la rediffusion, rien d'autre.
+  assert.deepEqual(env.net.log.slice(before).map((r) => r.kind), ['media', 'vodmedia']);
 
   // Les derniers segments, en adresses absolues, numérotés après ceux que le lecteur a lus.
   const first = player.lastText;
@@ -269,11 +271,11 @@ test('pre-roll au lancement, toutes les sessions avec pub : rediffusion dès la 
 
 test('rediffusion perdue puis reprise pendant la même pub : numéros nouveaux et discontinuité', async () => {
   const env = createEnv();
+  let vod = { id: '9', length: 40 };
+  env.net.vodFor = () => vod;
   const player = env.startPlayer();
   await player.loadChannel('chan1');
   await player.poll();
-  let vod = { id: '9', length: 40 };
-  env.net.vodFor = () => vod;
   env.net.adFor = ADS_EVERYWHERE;
   for (const host of ['eu.luminous.dev', 'eu2.luminous.dev', 'lb-as.cdn-perfprod.com']) env.net.proxies[host] = () => ({ status: 503 });
   assert.deepEqual(await player.poll(), LIVE('chan1', 'vod'));
@@ -291,6 +293,15 @@ test('rediffusion perdue puis reprise pendant la même pub : numéros nouveaux e
   assert.deepEqual(await player.poll(), LIVE('chan1', 'vod'));
   assert.ok(mediaSeq(player.lastText) > served, 'numéros déjà reçus par le lecteur');
   assert.match(player.lastText, /#EXT-X-DISCONTINUITY\n#EXTINF/);
+});
+
+test('pre-roll : les types de lecteur avant la rediffusion', async () => {
+  const env = createEnv();
+  env.net.vodFor = () => ({ id: '5', length: 10 });
+  env.net.adFor = (channel, type) => (type === 'main' ? 'preroll' : false);
+  const player = env.startPlayer();
+  await player.loadChannel('chan1');
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'highlighter/web'));
 });
 
 test('sans rediffusion : proxys, puis masque', async () => {
