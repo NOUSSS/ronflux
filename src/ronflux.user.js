@@ -141,21 +141,54 @@
 
     const state = {
       headers: Object.assign({}, cfg.headers),
-      channel: null,
-      usherUrl: null,
-      qualities: [],
-      byUrl: new Map(),        // url de playlist média -> qualité
-      ad: null,                // pub en cours
+      usherUrl: null,          // dernière playlist maîtresse (codecs à reprendre)
+      streams: [],             // lecteurs de ce worker, du plus ancien au plus récent (voir newStream)
       lastGoodType: new Map(), // chaîne -> dernier candidat sans pub ({ type, session })
       vodCache: new Map(),     // chaîne -> { at, qualities, none, pending } (voir refreshVod)
       warnedNoMaster: false,   // avertissement « pub sans playlist maîtresse » déjà émis
-      servedBackup: false,     // le lecteur a reçu un flux de secours depuis la playlist maîtresse
-      lastSeq: -1,             // numéro du dernier segment donné au lecteur
-      lastSource: null,        // 'live' (sessions Twitch) ou 'vod' : origine des derniers segments
-      discAt: [],              // numéros des segments qui suivent un changement d'origine
-      liveOffset: 0,           // décalage des numéros du live depuis un retour de la rediffusion
-      liveFloor: 0,            // premier numéro d'origine du live donné au lecteur depuis ce retour
     };
+
+    // Un lecteur : une playlist maîtresse et ses playlists média. Pendant un mid-roll, Twitch
+    // ouvre dans le même worker un second lecteur, réduit (picture-by-picture, 360p et 160p) ;
+    // avec un état commun, sa playlist maîtresse remettait à zéro la numérotation du lecteur
+    // principal, et ses playlists sans pub terminaient la pub de l'autre : image figée jusqu'à
+    // la fin de la pub, ou au-delà (constaté 2026-12-15).
+    function newStream(channel, url, qualities) {
+      return {
+        channel,
+        usherUrl: url,
+        qualities,
+        byUrl: new Map(qualities.map((q) => [q.url, q])), // url de playlist média -> qualité
+        // Lecteur secondaire : ses pubs sont bloquées, mais la page n'en est pas prévenue (pas
+        // de masque ni de rechargement pour le lecteur principal).
+        secondary: playerTypeOf(url) === 'picture-by-picture',
+        ad: null,                // pub en cours
+        servedBackup: false,     // le lecteur a reçu un flux de secours depuis la playlist maîtresse
+        lastSeq: -1,             // numéro du dernier segment donné au lecteur
+        lastSource: null,        // 'live' (sessions Twitch) ou 'vod' : origine des derniers segments
+        discAt: [],              // numéros des segments qui suivent un changement d'origine
+        liveOffset: 0,           // décalage des numéros du live depuis un retour de la rediffusion
+        liveFloor: 0,            // premier numéro d'origine du live donné au lecteur depuis ce retour
+      };
+    }
+
+    function playerTypeOf(usherUrl) {
+      try {
+        const tok = JSON.parse(new URL(usherUrl).searchParams.get('token') || '{}');
+        return tok && typeof tok.player_type === 'string' ? tok.player_type : null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    // Lecteur d'une playlist média : celui dont la playlist maîtresse la liste, sinon le plus
+    // récent.
+    function streamFor(url) {
+      for (let i = state.streams.length - 1; i >= 0; i--) {
+        if (state.streams[i].byUrl.has(url)) return state.streams[i];
+      }
+      return state.streams.length ? state.streams[state.streams.length - 1] : null;
+    }
 
     const log = (...a) => { if (cfg.debug) console.log(TAG, ...a); };
     const info = (...a) => console.info(TAG, ...a);
@@ -284,10 +317,10 @@
       return Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
     }
 
-    async function tryType(channel, candidate, want) {
+    async function tryType(ad, candidate, want) {
       const type = candidate.type;
-      const tok = await getAccessToken(channel, type, candidate.session);
-      const u = new URL(state.usherUrl);
+      const tok = await getAccessToken(ad.channel, type, candidate.session);
+      const u = new URL(ad.stream.usherUrl);
       u.searchParams.set('sig', tok.signature);
       u.searchParams.set('token', tok.value);
       // Nouvelle session de lecture pour ne pas hériter de la décision publicitaire de la session d'origine.
@@ -448,7 +481,7 @@
       const lastIndex = segs[segs.length - 1].index;
       if (ad.vodOffset == null) {
         ad.vodFirst = segs[Math.max(0, segs.length - VOD_WINDOW)].index;
-        ad.vodOffset = state.lastSeq + 1 - ad.vodFirst;
+        ad.vodOffset = ad.stream.lastSeq + 1 - ad.vodFirst;
       }
       // Le premier segment donné reste dans la fenêtre (jusqu'à VOD_KEEP segments) : il porte le
       // #EXT-X-DISCONTINUITY. Sorti trop tôt (la rediffusion avance d'un segment juste après le
@@ -586,7 +619,7 @@
         try {
           const res = candidate.proxy ? await tryProxy(ad.channel, candidate, want)
             : candidate.vod ? await tryVod(ad, candidate, want)
-            : await tryType(ad.channel, candidate, want);
+            : await tryType(ad, candidate, want);
           if (res.hasAd) {
             log('flux', key, ': contient aussi une pub');
             if (!candidate.proxy && !candidate.vod && !candidate.session && ++twitchAds === LOCK_AFTER && !ad.lockNoted) {
@@ -610,7 +643,7 @@
     // (message « Pub bloquée ») ou aucun (masque). Un changement de type de secours en cours de
     // pub ne donne pas de second message.
     function notify(ad, found) {
-      if (state.ad !== ad) return;
+      if (ad.stream.ad !== ad || ad.stream.secondary) return;
       const sig = found ? 'found' : 'none';
       if (ad.lastNotified === sig) return;
       ad.lastNotified = sig;
@@ -677,17 +710,18 @@
     // Termine la pub en cours et prévient la page, qui retire le masque et rend le son.
     // channelChanged : la pub est abandonnée parce que le lecteur est passé sur une autre
     // chaîne (navigation, raid) ; la page ne recharge pas alors le lecteur, qui démarre déjà.
-    function endAd(channelChanged) {
-      const ad = state.ad;
+    function endAd(st, channelChanged) {
+      const ad = st.ad;
       if (!ad) return;
-      state.ad = null;
+      st.ad = null;
       const qualityChanged = !!(
         ad.backup && ad.originalQuality &&
         (ad.backup.quality.height !== ad.originalQuality.height || ad.backup.quality.fps !== ad.originalQuality.fps)
       );
       const durationMs = Date.now() - ad.startedAt;
       if (channelChanged) info('changement de chaîne pendant la pub de', ad.channel, ': pub abandonnée');
-      else info('fin de la pub après', Math.round(durationMs / 1000), 's');
+      else info('fin de la pub après', Math.round(durationMs / 1000), 's' + (st.secondary ? ' (lecteur secondaire)' : ''));
+      if (st.secondary) return;
       post({
         key: 'RONFLUX_AD_STATE',
         active: false,
@@ -709,18 +743,21 @@
         const m = url.match(/\/channel\/hls\/([^./?]+)\.m3u8/i);
         const channel = m ? decodeURIComponent(m[1]).toLowerCase() : null;
         if (!channel) { warn('playlist maîtresse non reconnue, pubs non bloquables :', url.split('?')[0]); return; }
-        if (state.channel !== channel) endAd(true);
-        state.channel = channel;
+        const st = newStream(channel, url, parseMaster(text));
         state.usherUrl = url;
-        state.servedBackup = false;
-        state.lastSeq = -1;
-        state.lastSource = null;
-        state.discAt = [];
-        state.liveOffset = 0;
-        state.liveFloor = 0;
-        state.qualities = parseMaster(text);
-        state.byUrl = new Map(state.qualities.map((q) => [q.url, q]));
-        log('playlist maîtresse', channel, state.qualities.map((q) => q.name));
+        if (!st.secondary) {
+          // Nouveau départ du lecteur principal : sa pub en cours le suit sur la même chaîne
+          // (rechargement pendant la pub), et s'arrête sur une autre.
+          for (const old of state.streams) {
+            if (old.secondary || !old.ad) continue;
+            if (old.channel !== channel) { endAd(old, true); continue; }
+            if (!st.ad) { st.ad = old.ad; st.ad.stream = st; }
+            old.ad = null;
+          }
+        }
+        state.streams.push(st);
+        if (state.streams.length > 6) state.streams.shift();
+        log('playlist maîtresse', channel, st.qualities.map((q) => q.name), playerTypeOf(url) || '');
         keepVodFresh(channel);
       } catch (e) {
         warn('onMaster', e);
@@ -733,12 +770,14 @@
       const text = await resp.text();
       const wrap = (t) => new Response(t, { status: resp.status, statusText: resp.statusText, headers: resp.headers });
 
+      const st = streamFor(url);
       if (!AD_RE.test(text)) {
-        endAd(false);
-        keepVodFresh(state.channel);
-        return wrap(noteSeq(state.servedBackup ? toLiveSequence(text) : text, 'live'));
+        if (!st) return wrap(text);
+        endAd(st, false);
+        keepVodFresh(st.channel);
+        return wrap(noteSeq(st, st.servedBackup ? toLiveSequence(text) : text, 'live'));
       }
-      if (!state.channel || !state.usherUrl) {
+      if (!st) {
         // Ne jamais laisser passer une pub en silence : sans playlist maîtresse connue, on ne peut
         // pas construire de flux de secours.
         if (!state.warnedNoMaster) {
@@ -748,10 +787,11 @@
         return wrap(text);
       }
 
-      const quality = state.byUrl.get(url) || null;
-      if (!state.ad) {
-        state.ad = {
-          channel: state.channel,
+      const quality = st.byUrl.get(url) || null;
+      if (!st.ad) {
+        st.ad = {
+          stream: st,
+          channel: st.channel,
           startedAt: Date.now(),
           isMidroll: MIDROLL_RE.test(text),
           originalQuality: quality,
@@ -761,12 +801,17 @@
           nextSearchAt: 0,
           lastNotified: null,
         };
-        info('pub détectée (' + (state.ad.isMidroll ? 'mid-roll' : 'pre-roll') + ')', quality ? quality.name : '');
+        info('pub détectée (' + (st.ad.isMidroll ? 'mid-roll' : 'pre-roll') + ')', quality ? quality.name : '',
+          st.secondary ? '(lecteur secondaire)' : '');
       }
-      const backup = await getBackupPlaylist(state.ad, quality);
-      if (backup != null) state.servedBackup = true;
-      const source = backup != null && state.ad.backup && state.ad.backup.vod ? 'vod' : 'live';
-      return wrap(noteSeq(backup != null ? backup : text, source));
+      const ad = st.ad;
+      const backup = await getBackupPlaylist(ad, quality);
+      // La pub a pu changer de lecteur pendant la recherche (rechargement) : les numéros
+      // suivent celui qui la porte.
+      const owner = ad.stream;
+      if (backup != null) owner.servedBackup = true;
+      const source = backup != null && ad.backup && ad.backup.vod ? 'vod' : 'live';
+      return wrap(noteSeq(owner, backup != null ? backup : text, source));
     }
 
     // Retient le numéro du dernier segment donné au lecteur, et marque d'un
@@ -781,28 +826,27 @@
     // prochaine playlist maîtresse) ; les plus anciens sont retirés tant que leur numéro
     // d'origine est sous liveFloor. Sans la renumérotation, le lecteur voit un trou de plusieurs centaines de
     // segments et se fige une quinzaine de secondes. Avec toute la fenêtre (une trentaine de
-    // secondes), il les mettait toutes en mémoire et restait autant en retard sur le live ; au
-    // mid-roll suivant, la rediffusion, en retard d'autant, tombait dans cette mémoire et
-    // l'image restait figée jusqu'à la fin de la pub (constaté 2026-12-15).
+    // secondes), il les mettait toutes en mémoire et restait autant en retard sur le live
+    // (constaté 2026-12-15).
     const LIVE_KEEP = 3;
 
-    function noteSeq(text, source) {
+    function noteSeq(st, text, source) {
       const m = text.match(/^#EXT-X-MEDIA-SEQUENCE:(\d+)\s*$/m);
       if (!m) return text;
       if (!/^#EXTINF:/m.test(text)) return text;
       if (source === 'live') {
         const raw = parseInt(m[1], 10);
-        if (state.lastSource === 'vod') {
+        if (st.lastSource === 'vod') {
           // Numéros d'origine : retirer d'abord, renuméroter ensuite, sans jamais passer par un
           // numéro négatif.
           const n = (text.match(/^#EXTINF:/gm) || []).length;
-          state.liveFloor = raw + Math.max(0, n - LIVE_KEEP);
-          state.liveOffset = state.lastSeq + 1 - state.liveFloor;
+          st.liveFloor = raw + Math.max(0, n - LIVE_KEEP);
+          st.liveOffset = st.lastSeq + 1 - st.liveFloor;
         }
-        const drop = state.liveFloor - raw;
+        const drop = st.liveFloor - raw;
         if (drop > 0) text = dropLeadingSegments(text, drop);
-        if (state.liveOffset) {
-          text = text.replace(/^#EXT-X-MEDIA-SEQUENCE:(\d+)\s*$/m, (all, n) => '#EXT-X-MEDIA-SEQUENCE:' + (parseInt(n, 10) + state.liveOffset));
+        if (st.liveOffset) {
+          text = text.replace(/^#EXT-X-MEDIA-SEQUENCE:(\d+)\s*$/m, (all, n) => '#EXT-X-MEDIA-SEQUENCE:' + (parseInt(n, 10) + st.liveOffset));
         }
       }
       const count = (text.match(/^#EXTINF:/gm) || []).length;
@@ -814,14 +858,14 @@
       // restait figé (constaté 2026-12-15).
       const prefetch = (text.match(/^#EXT-X-TWITCH-PREFETCH:/gm) || []).length;
       const last = first + count - 1;
-      if (state.lastSource && source !== state.lastSource && last > state.lastSeq) {
-        state.discAt.push(Math.max(first, state.lastSeq + 1));
-        if (state.discAt.length > 20) state.discAt.shift();
+      if (st.lastSource && source !== st.lastSource && last > st.lastSeq) {
+        st.discAt.push(Math.max(first, st.lastSeq + 1));
+        if (st.discAt.length > 20) st.discAt.shift();
       }
-      state.lastSource = source;
-      state.lastSeq = Math.max(state.lastSeq, last + prefetch);
-      if (!state.discAt.length) return text;
-      const before = state.discAt.filter((n) => n < first).length;
+      st.lastSource = source;
+      st.lastSeq = Math.max(st.lastSeq, last + prefetch);
+      if (!st.discAt.length) return text;
+      const before = st.discAt.filter((n) => n < first).length;
       // La balise précède toutes celles du segment (#EXT-X-MAP, date…) : un nouveau
       // #EXT-X-MAP ne vaut qu'après elle.
       const out = [];
@@ -830,7 +874,7 @@
       for (const line of text.split('\n')) {
         if (segStart === null && /^#EXT(INF:|-X-MAP:|-X-PROGRAM-DATE-TIME:|-X-DATERANGE:)/.test(line)) segStart = out.length;
         if (line.startsWith('#EXTINF:')) {
-          if (state.discAt.indexOf(seq) !== -1) out.splice(segStart, 0, '#EXT-X-DISCONTINUITY');
+          if (st.discAt.indexOf(seq) !== -1) out.splice(segStart, 0, '#EXT-X-DISCONTINUITY');
           seq++;
         }
         out.push(line);
@@ -876,7 +920,7 @@
     // Playlist média : URL listée dans la playlist maîtresse, ou formes connues
     // (<cluster>.playlist.ttvnw.net/v1/playlist/… depuis 2026, video-weaver….m3u8 auparavant).
     function isMediaPlaylistUrl(url) {
-      if (state.byUrl.has(url)) return true;
+      if (state.streams.some((st) => st.byUrl.has(url))) return true;
       if (url.includes('ttvnw.net') && /\/v1\/playlist\//i.test(url)) return true;
       return url.includes('video-weaver') && url.includes('.m3u8');
     }

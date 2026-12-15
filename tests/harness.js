@@ -505,6 +505,18 @@ class Player {
     await this.worker.scope.load(url);
     await this.env.settle();
   }
+  // Second lecteur, réduit, que Twitch ouvre dans le même worker pendant un mid-roll
+  // (picture-by-picture) : ses flux sont du type « pbyp ».
+  async loadSecondary(channel) {
+    const token = encodeURIComponent(JSON.stringify({ player_type: 'picture-by-picture', type: 'pbyp' }));
+    await this.worker.scope.load('https://usher.ttvnw.net/api/channel/hls/' + channel + '.m3u8?allow_source=true&sig=pbyp-sig&token=' + token);
+    await this.env.settle();
+  }
+  async pollSecondary(quality = '480p30') {
+    const text = await this.worker.scope.load(mediaUrl(this.channel, 'pbyp', quality));
+    await this.env.settle();
+    return describe(text);
+  }
   // Une lecture de la playlist média, comme le lecteur toutes les deux secondes.
   async poll(quality = '1080p60') {
     const text = await this.worker.scope.load(mediaUrl(this.channel, 'main', quality));

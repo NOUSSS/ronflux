@@ -282,6 +282,44 @@ test('pre-roll au lancement, toutes les sessions avec pub : rediffusion dès la 
   assert.equal(mediaSeq(player.lastText), 8);
 });
 
+test('mid-roll : le second lecteur (picture-by-picture) ne touche ni à la numérotation ni à la pub du principal', async () => {
+  const env = createEnv();
+  env.net.vodFor = () => ({ id: '55', length: 30 });
+  const player = env.startPlayer();
+  await player.loadChannel('chan1');
+  await player.poll();
+  env.net.adFor = (channel, type) => (type === 'pbyp' ? false : 'midroll');
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'vod'));
+  const first = mediaSeq(player.lastText);
+
+  // Le second lecteur s'ouvre, sans pub : rien ne change pour le principal.
+  await player.loadSecondary('chan1');
+  assert.deepEqual(await player.pollSecondary(), LIVE('chan1', 'pbyp', '480p30'));
+  assert.equal(env.dom.reloads.length, 0);
+  env.clock.advance(2000);
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'vod'));
+  assert.equal(mediaSeq(player.lastText), first);
+  assert.match(player.lastText, /#EXT-X-DISCONTINUITY\n#EXTINF/);
+  assert.deepEqual(await player.pollSecondary(), LIVE('chan1', 'pbyp', '480p30'));
+
+  // Pub dans le second lecteur aussi : bloquée, sans message à la page.
+  env.net.adFor = () => 'midroll';
+  const masks = env.overlay();
+  assert.notEqual((await player.pollSecondary()).ad, true);
+  env.net.adFor = (channel, type) => (type === 'pbyp' ? false : 'midroll');
+  await player.pollSecondary();
+  assert.equal(env.overlay(), masks);
+  assert.equal(env.dom.reloads.length, 0);
+
+  // Fin de la pub du principal : le live suit la rediffusion, puis le lecteur est rechargé.
+  env.net.adFor = () => false;
+  env.clock.advance(2000);
+  assert.deepEqual(await player.poll(), LIVE('chan1', 'main'));
+  assert.equal(mediaSeq(player.lastText), first + 3);
+  await env.settle();
+  assert.equal(env.dom.reloads.length, 1);
+});
+
 test('retour au live après la rediffusion : seuls les derniers segments, à la suite, sans erreur', async () => {
   const env = createEnv();
   env.net.vodFor = () => ({ id: '77', length: 8 });
