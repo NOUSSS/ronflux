@@ -103,14 +103,14 @@ Cocher les trois attestations :
   pour accorder des prêts.
 
 **Règles de confidentialité** : le formulaire exige une URL. Donner
-`https://ronflux.feitanx.com/#donnees`, la question « Ronflux collecte-t-il des données ? » du
+`https://ronflux.pages.dev/#donnees`, la question « Ronflux collecte-t-il des données ? » du
 site.
 
 ## Compte
 
 Dans ☰ → Paramètres, l'adresse e-mail de contact de l'éditeur est obligatoire, et doit être
-validée par le lien que Google y envoie : `ronflux@feitanx.com`, qui arrive sur
-`mail.feitanx.com`.
+validée par le lien que Google y envoie. Prendre une adresse dédiée à Ronflux, sans lien avec un
+nom de domaine personnel.
 
 « Envoyer pour examen » reste grisé tant que le brouillon a des modifications non enregistrées.
 « Pourquoi ne puis-je pas envoyer cet élément ? » donne la liste de ce qui manque.
