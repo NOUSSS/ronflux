@@ -61,10 +61,8 @@ Ce que le relecteur doit savoir sur ce projet en plus du code.
   des playlists maîtresse et média factices et des réponses GraphQL. Horloge, minuteurs et
   `requestAnimationFrame` n'avancent que sur demande du test (`env.clock`), et `env.net.adFor`
   décide quels flux ont la pub : un nouveau scénario tient en quelques lignes.
-- Ne jamais lancer `install.ps1` : il ferme le navigateur de l'utilisateur pour réinstaller
-  l'extension.
-- Ne jamais lancer `release.ps1` sans `-DryRun` dans le dépôt : il monte la version, signe avec
-  les vraies clés, commite et déploie le site. Pour le tester, dans une copie du dépôt :
+- `install.ps1` et `release.ps1` ne se lancent pas dans le dépôt (voir « Jamais » dans
+  `AGENTS.md`). Pour tester `release.ps1`, dans une copie du dépôt :
   - sans `.git` (dans un worktree, `.git` est un fichier : l'exclure aussi, sinon la copie
     commite dans le vrai dépôt), avec son propre `git init` et une jonction vers `node_modules` ;
   - `$AmoApi` pointé vers un faux serveur AMO local ;
